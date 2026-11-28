@@ -1,0 +1,39 @@
+# Dependencias
+node_modules/
+
+# Archivos de entorno y credenciales (NO VERSIONAR)
+.env
+.env.*
+!.env.example
+.env*.local
+
+# Carpetas temporales y builds de Expo / Metro / React Native
+.expo/
+.expo-shared/
+dist/
+web-build/
+.metro-health-check*
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+tmp/
+temp/
+*.tmp
+*.log
+
+# Carpetas nativas generadas en la raíz y artefactos de compilación
+/android/
+/ios/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.orig.*
+*.keystore
+*.apk
+*.aab
+
+# Sistema / IDE
+.DS_Store
+expo-env.d.ts
