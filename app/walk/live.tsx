@@ -593,7 +593,7 @@ export default function LiveWalkScreen() {
             >
               <Mapbox.Camera
                 centerCoordinate={avatarCoord}
-                zoomLevel={16.3}
+                zoomLevel={17.85}
                 pitch={58}
                 heading={28}
                 animationMode="easeTo"

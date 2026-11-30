@@ -1,5 +1,6 @@
+import * as FileSystem from 'expo-file-system/legacy';
 import type { Feature, FeatureCollection, LineString, Point, Polygon } from 'geojson';
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 
 import {
   type DogAvatarPreset,
@@ -34,8 +35,10 @@ export interface Map3DViewProps extends Omit<MapViewProps, 'surfaceView'> {
 /** Desplazamiento lateral (~1.1 m reales escalados al visor 3D) para que caminen a la par sin superponerse */
 export const COMPANION_LATERAL_OFFSET_METERS = 1.1;
 
-const HUMAN_MODEL_KEY = 'model-human-walker-v3';
-const DOG_MODEL_KEY = 'model-perro-final-v3';
+const HUMAN_MODEL_KEY = 'model-human-walker-v4';
+const DOG_MODEL_KEY = 'model-perro-final-v4';
+
+let rnmbxCacheCleaned = false;
 
 function orientedBoxPolygon(
   origin: LngLat,
@@ -81,7 +84,7 @@ function buildCompanionPositionsAndLeash3D(state: AvatarRenderState): {
   leash3DSegments: FeatureCollection<Polygon, ExtrudedLeashSegmentProps>;
 } {
   const { position, bearing, stepPhase, dog } = state;
-  const S = 3.2;
+  const S = 4.6;
   const humanStride = Math.sin(stepPhase) * 0.14 * S;
   const dogStride = Math.cos(stepPhase * 1.4) * 0.18 * S;
 
@@ -98,19 +101,19 @@ function buildCompanionPositionsAndLeash3D(state: AvatarRenderState): {
     (bearing + 90) % 360,
   );
 
-  // Coordenada exacta de la mano derecha de human_walker.glb (altura visual ~4.45 m con scale 5.5)
+  // Coordenada exacta de la mano derecha de human_walker.glb (altura visual ~7.15 m con scale 8.8)
   const handCoord = offsetLngLat(
     offsetLngLat(humanPos, 0.08 * S, bearing),
     0.34 * S,
     (bearing + 90) % 360,
   );
 
-  // Coordenada exacta del cuello/collar de perro_final.glb (altura visual ~2.95 m con scale 5.8)
-  const collarCoord = offsetLngLat(dogPos, 0.26 * S, bearing);
+  // Coordenada exacta del cuello/collar delantero de perro_final.glb (altura visual ~4.75 m con scale 9.4)
+  const collarCoord = offsetLngLat(dogPos, 0.32 * S, bearing);
 
   const leashColor = dog.collarColor || '#E11D48';
-  const handHeightM = 4.45;
-  const collarHeightM = 2.95;
+  const handHeightM = 7.15;
+  const collarHeightM = 4.75;
 
   const segments: Array<Feature<Polygon, ExtrudedLeashSegmentProps>> = [];
 
@@ -119,10 +122,10 @@ function buildCompanionPositionsAndLeash3D(state: AvatarRenderState): {
     type: 'Feature',
     properties: {
       color: leashColor,
-      base: collarHeightM - 0.22,
-      height: collarHeightM + 0.18,
+      base: collarHeightM - 0.28,
+      height: collarHeightM + 0.24,
     },
-    geometry: orientedBoxPolygon(collarCoord, bearing, 0, 0, 0.42, 0.78),
+    geometry: orientedBoxPolygon(collarCoord, bearing, 0, 0, 0.56, 1.05),
   });
 
   // Correa 3D suspendida en catenaria desde la mano de la persona hasta el cuello del perro
@@ -139,17 +142,17 @@ function buildCompanionPositionsAndLeash3D(state: AvatarRenderState): {
     ];
     const linearZ = handHeightM * (1 - t) + collarHeightM * t;
     // Curva catenaria natural de la correa con leve balanceo al caminar
-    const dynamicSag = (0.48 + Math.sin(stepPhase * 1.4) * 0.07) * 4 * t * (1 - t);
+    const dynamicSag = (0.72 + Math.sin(stepPhase * 1.4) * 0.1) * 4 * t * (1 - t);
     const zMid = linearZ - dynamicSag;
 
     segments.push({
       type: 'Feature',
       properties: {
         color: leashColor,
-        base: Math.max(0.5, zMid - 0.13),
-        height: zMid + 0.13,
+        base: Math.max(0.5, zMid - 0.18),
+        height: zMid + 0.18,
       },
-      geometry: orientedBoxPolygon(segCenter, leashBearing, 0, 0, segLen, 0.18),
+      geometry: orientedBoxPolygon(segCenter, leashBearing, 0, 0, segLen, 0.24),
     });
   }
 
@@ -172,25 +175,34 @@ export const Map3DView = React.forwardRef<Mapbox.MapView, Map3DViewProps>(functi
   { textureView = true, styleURL = MAP_STYLE_URL, avatarState, children, ...props },
   ref,
 ) {
+  const [cacheReady, setCacheReady] = useState(rnmbxCacheCleaned);
+
+  useEffect(() => {
+    if (rnmbxCacheCleaned) return;
+    rnmbxCacheCleaned = true;
+    const dir = `${FileSystem.cacheDirectory ?? ''}rnmbx-models`;
+    FileSystem.deleteAsync(dir, { idempotent: true })
+      .catch(() => undefined)
+      .finally(() => setCacheReady(true));
+  }, []);
+
   const humanPreset = avatarState?.human;
   const dogPreset = avatarState?.dog;
 
-  // Pasamos directamente el asset numérico require(...) para que RNMBXModels + ModelUtils.kt
-  // extraiga res/raw/assets_models_humans_human_walker y res/raw/assets_models_dogs_perro_final a cacheDir.
   const modelsMap = useMemo<Record<string, number> | null>(() => {
-    if (!humanPreset || !dogPreset) return null;
+    if (!humanPreset || !dogPreset || !cacheReady) return null;
     return {
       [HUMAN_MODEL_KEY]: humanPreset.modelAsset,
       [DOG_MODEL_KEY]: dogPreset.modelAsset,
     };
-  }, [humanPreset, dogPreset]);
+  }, [humanPreset, dogPreset, cacheReady]);
 
   const companionGeometry = useMemo(
     () => (avatarState ? buildCompanionPositionsAndLeash3D(avatarState) : null),
     [avatarState],
   );
 
-  // IMPORTANTE: Dos ShapeSource independientes porque RNMBXModelLayer en Android no implementa updateFilter;
+  // Dos ShapeSource independientes porque RNMBXModelLayer en Android no implementa updateFilter;
   // así garantizamos exactamente 1 sola persona 3D y 1 solo perro 3D de Blender.
   const humanGlbShape = useMemo<FeatureCollection<Point>>(() => {
     if (!avatarState || !companionGeometry) {
@@ -272,7 +284,7 @@ export const Map3DView = React.forwardRef<Mapbox.MapView, Map3DViewProps>(functi
             />
           </Mapbox.ShapeSource>
 
-          {/* 2. Único Perro 3D de Blender (perro_final.glb) */}
+          {/* 2. Único Perro 3D de Blender (perro_final.glb orientado hacia adelante) */}
           <Mapbox.ShapeSource id="avatar-dog-glb-source" shape={dogGlbShape}>
             <Mapbox.ModelLayer
               id="avatar-dog-glb-layer"

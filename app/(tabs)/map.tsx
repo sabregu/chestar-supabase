@@ -87,7 +87,7 @@ export default function Mapa3DScreen() {
   const [avatars, setAvatars] = useState<SelectedAvatars>(DEFAULT_AVATARS);
   const [userCoord, setUserCoord] = useState<LngLat>(DEFAULT_ALMAGRO_CENTER);
   const [cameraCenter, setCameraCenter] = useState<LngLat>(DEFAULT_ALMAGRO_CENTER);
-  const [cameraZoom, setCameraZoom] = useState(15.6);
+  const [cameraZoom, setCameraZoom] = useState(17.3);
   const [cameraPitch] = useState(58);
   const [cameraHeading, setCameraHeading] = useState(20);
 

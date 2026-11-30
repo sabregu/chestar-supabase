@@ -394,7 +394,7 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
       }
       try {
         const mig = await db.getFirstAsync<{ value: string }>(
-          `SELECT value FROM user_settings WHERE key = 'models_v3_perro_final_migrated'`,
+          `SELECT value FROM user_settings WHERE key = 'models_v4_perro_rotated_360'`,
         );
         if (mig?.value !== '1') {
           await db.runAsync(`UPDATE walks SET video_uri = NULL;`);
@@ -404,7 +404,7 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
             JSON.stringify({ humanId: 'human-walker', dogId: 'dog-golden' }),
           );
           await db.runAsync(
-            `INSERT INTO user_settings (key, value) VALUES ('models_v3_perro_final_migrated', '1')
+            `INSERT INTO user_settings (key, value) VALUES ('models_v4_perro_rotated_360', '1')
              ON CONFLICT(key) DO UPDATE SET value = '1'`,
           );
         }

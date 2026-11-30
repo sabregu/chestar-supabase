@@ -54,7 +54,7 @@ export const HUMAN_AVATARS: HumanAvatarPreset[] = [
     assetRelativePath: 'models/humans/human_walker.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/humans/human_walker.glb'),
-    modelScale: [5.5, 5.5, 5.5],
+    modelScale: [8.8, 8.8, 8.8],
   },
   {
     id: 'human-runner',
@@ -69,7 +69,7 @@ export const HUMAN_AVATARS: HumanAvatarPreset[] = [
     assetRelativePath: 'models/humans/human_walker.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/humans/human_walker.glb'),
-    modelScale: [5.5, 5.5, 5.5],
+    modelScale: [8.8, 8.8, 8.8],
   },
   {
     id: 'human-casual',
@@ -84,7 +84,7 @@ export const HUMAN_AVATARS: HumanAvatarPreset[] = [
     assetRelativePath: 'models/humans/human_walker.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/humans/human_walker.glb'),
-    modelScale: [5.5, 5.5, 5.5],
+    modelScale: [8.8, 8.8, 8.8],
   },
   {
     id: 'human-hoodie',
@@ -99,7 +99,7 @@ export const HUMAN_AVATARS: HumanAvatarPreset[] = [
     assetRelativePath: 'models/humans/human_walker.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/humans/human_walker.glb'),
-    modelScale: [5.5, 5.5, 5.5],
+    modelScale: [8.8, 8.8, 8.8],
   },
   {
     id: 'human-explorer',
@@ -114,7 +114,7 @@ export const HUMAN_AVATARS: HumanAvatarPreset[] = [
     assetRelativePath: 'models/humans/human_walker.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/humans/human_walker.glb'),
-    modelScale: [5.5, 5.5, 5.5],
+    modelScale: [8.8, 8.8, 8.8],
   },
 ];
 
@@ -132,7 +132,7 @@ export const DOG_AVATARS: DogAvatarPreset[] = [
     assetRelativePath: 'models/dogs/perro_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/dogs/perro_final.glb'),
-    modelScale: [5.8, 5.8, 5.8],
+    modelScale: [9.4, 9.4, 9.4],
   },
   {
     id: 'dog-bulldog',
@@ -147,7 +147,7 @@ export const DOG_AVATARS: DogAvatarPreset[] = [
     assetRelativePath: 'models/dogs/perro_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/dogs/perro_final.glb'),
-    modelScale: [5.8, 5.8, 5.8],
+    modelScale: [9.4, 9.4, 9.4],
   },
   {
     id: 'dog-husky',
@@ -162,7 +162,7 @@ export const DOG_AVATARS: DogAvatarPreset[] = [
     assetRelativePath: 'models/dogs/perro_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/dogs/perro_final.glb'),
-    modelScale: [5.8, 5.8, 5.8],
+    modelScale: [9.4, 9.4, 9.4],
   },
   {
     id: 'dog-dachshund',
@@ -177,7 +177,7 @@ export const DOG_AVATARS: DogAvatarPreset[] = [
     assetRelativePath: 'models/dogs/perro_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/dogs/perro_final.glb'),
-    modelScale: [5.8, 5.8, 5.8],
+    modelScale: [9.4, 9.4, 9.4],
   },
 ];
 

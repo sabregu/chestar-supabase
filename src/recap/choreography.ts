@@ -5,8 +5,8 @@
  *   garantizando siempre al menos 12s de desplazamiento continuo de cámara.
  * - Calcula dinámicamente la velocidad de avance por frame (30 fps) sobre la ruta
  *   ajustada a calles y espacios verdes.
- * - Mantiene pitch entre 55° y 60° y zoom cercano para lucir calles, plazas y el
- *   avatar 3D (Persona + Perro) rotando según el rumbo (bearing) de cada segmento.
+ * - Mantiene pitch entre 56° y 60° y zoom cercano sobre los modelos 3D (Persona + Perro con correa).
+ * - En el cierre (outro), hace un zoom cercano a los modelos 3D con una vista orbital de 360°.
  */
 import { PHOTO_CARD_SECONDS, VIDEO_FPS } from '@/constants';
 import type { RoutePoint, WalkPhoto } from '@/db/database';
@@ -22,16 +22,17 @@ import {
   type LngLat,
 } from '@/utils/geo';
 
-// --- Parámetros visuales (vista 3D aérea inclinada 55°–60°) ----------------------
-const BASE_ZOOM = 17.05;
-const PHOTO_ZOOM = 17.85;
-const INTRO_START_ZOOM = 15.8;
-const BASE_PITCH = 58; // dentro de 55°–60°
-const PHOTO_PITCH = 56; // dentro de 55°–60°
-const OUTRO_PITCH = 55; // dentro de 55°–60°
+// --- Parámetros visuales (zoom cercano a los modelos 3D + cierre 360°) -----------
+const BASE_ZOOM = 18.25;
+const PHOTO_ZOOM = 18.75;
+const INTRO_START_ZOOM = 17.35;
+const OUTRO_CLOSEUP_ZOOM = 19.15;
+const BASE_PITCH = 58;
+const PHOTO_PITCH = 57;
+const OUTRO_PITCH = 60;
 
 const INTRO_SECONDS = 1.4;
-const OUTRO_SECONDS = 2.6;
+const OUTRO_SECONDS = 4.0;
 const MIN_STORY_TOTAL_SECONDS = 18;
 const MAX_STORY_TOTAL_SECONDS = 28;
 const MIN_CONTINUOUS_TRAVEL_SECONDS = 12;
@@ -196,25 +197,10 @@ function segmentBearingAt(coords: LngLat[], cum: number[], d: number, fallback: 
   return distanceLngLat(a, b) > 0.3 ? bearingLngLat(a, b) : fallback;
 }
 
-/** Zoom que encuadra toda la ruta en el viewport (para el plano final). */
-function overviewCamera(coords: LngLat[], viewport: { width: number; height: number }) {
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const [x, y] of coords) {
-    minX = Math.min(minX, x); maxX = Math.max(maxX, x);
-    minY = Math.min(minY, y); maxY = Math.max(maxY, y);
-  }
-  const center: LngLat = [(minX + maxX) / 2, (minY + maxY) / 2];
-  const widthM = distanceLngLat([minX, center[1]], [maxX, center[1]]);
-  const heightM = distanceLngLat([center[0], minY], [center[0], maxY]);
-  const metersPerPx = Math.max(widthM / (viewport.width * 0.72), heightM / (viewport.height * 0.48), 0.05);
-  const zoom = Math.log2((40_075_016.686 * Math.cos((center[1] * Math.PI) / 180)) / (512 * metersPerPx));
-  return { center, zoom: clamp(zoom, 13.2, BASE_ZOOM - 0.5) };
-}
-
 export function buildChoreography(
   points: RoutePoint[],
   photos: WalkPhoto[],
-  viewport: { width: number; height: number },
+  _viewport: { width: number; height: number },
   matchedCoords?: LngLat[] | null,
   fps: number = VIDEO_FPS,
 ): Choreography {
@@ -233,7 +219,6 @@ export function buildChoreography(
   const segments = buildSegments(totalDistance, stops);
   const durationSeconds = segments.reduce((s, seg) => s + seg.duration, 0);
   const frameCount = Math.ceil(durationSeconds * fps);
-  const overview = overviewCamera(coords, viewport);
 
   const frames: FrameSpec[] = [];
   let heading = cameraHeadingAt(coords, cum, 0, 0);
@@ -262,7 +247,7 @@ export function buildChoreography(
       case 'intro': {
         const u = easeInOut(st / seg.duration);
         zoom = lerp(INTRO_START_ZOOM, BASE_ZOOM, u);
-        pitch = lerp(OUTRO_PITCH, BASE_PITCH, u);
+        pitch = lerp(55, BASE_PITCH, u);
         distance = 0;
         break;
       }
@@ -286,12 +271,12 @@ export function buildChoreography(
         break;
       }
       case 'outro': {
+        // Cierre con zoom cercano sobre los modelos 3D y rotación orbital de 360°
         distance = totalDistance;
-        const u = easeInOut(clamp(st / (seg.duration * 0.72), 0, 1));
-        zoom = lerp(BASE_ZOOM, overview.zoom, u);
-        pitch = lerp(BASE_PITCH, OUTRO_PITCH, u);
-        const end = pointAtDistance(coords, cum, totalDistance);
-        center = [lerp(end[0], overview.center[0], u), lerp(end[1], overview.center[1], u)];
+        const uZoom = easeInOut(clamp(st / (seg.duration * 0.25), 0, 1));
+        zoom = lerp(BASE_ZOOM, OUTRO_CLOSEUP_ZOOM, uZoom);
+        pitch = lerp(BASE_PITCH, OUTRO_PITCH, uZoom);
+        center = pointAtDistance(coords, cum, totalDistance);
         break;
       }
     }
@@ -302,13 +287,14 @@ export function buildChoreography(
 
     if (seg.kind === 'outro') {
       if (st === 0 || frames[frames.length - 1]?.phase !== 'outro') endHeading = heading;
-      const u = easeInOut(clamp(st / (seg.duration * 0.72), 0, 1));
-      heading = lerpAngle(endHeading, 0, u);
+      const orbitProgress = easeInOut(clamp(st / seg.duration, 0, 1));
+      // Vista 360° completa alrededor de la persona 3D y el perro 3D con correa
+      heading = (endHeading + orbitProgress * 360) % 360;
     } else {
       heading = lerpAngle(heading, cameraHeadingAt(coords, cum, distance, heading), CAMERA_HEADING_SMOOTHING);
     }
 
-    const stepPhase = seg.kind === 'travel' ? t * 9.5 : 0;
+    const stepPhase = seg.kind === 'travel' ? t * 9.5 : seg.kind === 'outro' ? t * 4.5 : 0;
 
     frames.push({
       phase: seg.kind,
