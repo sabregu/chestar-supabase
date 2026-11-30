@@ -1,0 +1,7 @@
+expo.modules.localvideoencoder.local-video-encoder-pngs-0 /var/home/Sabregu/paseo-recap/modules/local-video-encoder/android/build/generated/res/pngs/release
+expo.modules.localvideoencoder.local-video-encoder-resValues-1 /var/home/Sabregu/paseo-recap/modules/local-video-encoder/android/build/generated/res/resValues/release
+expo.modules.localvideoencoder.local-video-encoder-mergeReleaseResources-2 /var/home/Sabregu/paseo-recap/modules/local-video-encoder/android/build/intermediates/incremental/release/mergeReleaseResources/merged.dir
+expo.modules.localvideoencoder.local-video-encoder-mergeReleaseResources-3 /var/home/Sabregu/paseo-recap/modules/local-video-encoder/android/build/intermediates/incremental/release/mergeReleaseResources/stripped.dir
+expo.modules.localvideoencoder.local-video-encoder-release-4 /var/home/Sabregu/paseo-recap/modules/local-video-encoder/android/build/intermediates/merged_res/release/mergeReleaseResources
+expo.modules.localvideoencoder.local-video-encoder-main-5 /var/home/Sabregu/paseo-recap/modules/local-video-encoder/android/src/main/res
+expo.modules.localvideoencoder.local-video-encoder-release-6 /var/home/Sabregu/paseo-recap/modules/local-video-encoder/android/src/release/res

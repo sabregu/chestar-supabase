@@ -392,6 +392,25 @@ export function getDb(): Promise<SQLite.SQLiteDatabase> {
       } catch {
         // La columna elevation ya existe
       }
+      try {
+        const mig = await db.getFirstAsync<{ value: string }>(
+          `SELECT value FROM user_settings WHERE key = 'models_v3_perro_final_migrated'`,
+        );
+        if (mig?.value !== '1') {
+          await db.runAsync(`UPDATE walks SET video_uri = NULL;`);
+          await db.runAsync(
+            `INSERT INTO user_settings (key, value) VALUES ('selected_avatars', ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+            JSON.stringify({ humanId: 'human-walker', dogId: 'dog-golden' }),
+          );
+          await db.runAsync(
+            `INSERT INTO user_settings (key, value) VALUES ('models_v3_perro_final_migrated', '1')
+             ON CONFLICT(key) DO UPDATE SET value = '1'`,
+          );
+        }
+      } catch {
+        // Migración opcional
+      }
       return db;
     })().catch((error) => {
       dbPromise = null;

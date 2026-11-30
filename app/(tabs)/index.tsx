@@ -279,6 +279,19 @@ export default function InicioScreen() {
         title="PawPals"
         avatarUri={activeUser?.dog_photo_uri || undefined}
         onSearchPress={() => setFriendsModalOpen(true)}
+        onFilterPress={() =>
+          setFeedFilter((f) =>
+            f === 'all' ? 'friends' : f === 'friends' ? 'recaps' : 'all',
+          )
+        }
+        filterLabel={
+          feedFilter === 'all'
+            ? 'Todos'
+            : feedFilter === 'friends'
+              ? 'Amigos'
+              : 'Recaps 3D'
+        }
+        filterActive={feedFilter !== 'all'}
         onNotificationsPress={() => setFriendsModalOpen(true)}
       />
 
@@ -431,151 +444,6 @@ export default function InicioScreen() {
             </View>
           </Pressable>
         )}
-
-        {/* Paseadores & Amigos activos (Carrusel de Historias filtrado por amigos accepted) */}
-        <View style={styles.sectionHeader}>
-          <View style={styles.sectionTitleRow}>
-            <MaterialCommunityIcons name="access-point" size={18} color={colors.accentLight} />
-            <Text style={[styles.sectionTitle, { color: colors.text }]}>
-              Paseadores & Amigos activos
-            </Text>
-          </View>
-          <Pressable onPress={() => setFriendsModalOpen(true)}>
-            <Text style={[styles.sectionMeta, { color: colors.accentLight }]}>
-              {acceptedFriends.length} amigos · Gestionar
-            </Text>
-          </Pressable>
-        </View>
-
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.storiesRow}
-        >
-          {/* Botón "+ Tu historia" */}
-          <Pressable onPress={handleMyStoryPress} style={styles.storyItem}>
-            <View
-              style={[
-                styles.storyRing,
-                {
-                  borderColor: myStoryUri ? colors.primary : colors.border,
-                  backgroundColor: colors.surfaceHigh,
-                },
-              ]}
-            >
-              <Image
-                source={
-                  myStoryUri
-                    ? { uri: myStoryUri }
-                    : getCommunityDogImage(
-                        activeUser?.id ?? 'user_seba',
-                        activeUser?.dog_photo_uri,
-                      )
-                }
-                style={styles.storyImg}
-              />
-              <View
-                style={[
-                  styles.storyBadge,
-                  { backgroundColor: colors.primary, borderColor: colors.background },
-                ]}
-              >
-                <MaterialCommunityIcons name="plus" size={11} color="#FFFFFF" />
-              </View>
-            </View>
-            <Text numberOfLines={1} style={[styles.storyName, { color: colors.text }]}>
-              {dogName} (Tú)
-            </Text>
-            <Text numberOfLines={1} style={[styles.storySub, { color: colors.accentLight }]}>
-              {myStoryUri ? 'Activa' : '+ Subir 3D'}
-            </Text>
-          </Pressable>
-
-          {stories
-            .filter((st) => st.user_id !== activeUser?.id)
-            .map((st) => {
-              const imgSource = getCommunityDogImage(st.user_id);
-              return (
-                <Pressable
-                  key={st.id}
-                  onPress={() => {
-                    setStoryWaved(false);
-                    setActiveStory({
-                      id: st.id,
-                      dogName: st.dog_name,
-                      ownerName: st.user_name,
-                      location: st.location_label,
-                      caption: st.caption,
-                      imageSource: imgSource,
-                    });
-                  }}
-                  style={styles.storyItem}
-                >
-                  <View
-                    style={[
-                      styles.storyRing,
-                      {
-                        borderColor: colors.primary,
-                        backgroundColor: colors.surfaceHigh,
-                      },
-                    ]}
-                  >
-                    <Image source={imgSource} style={styles.storyImg} />
-                    <View
-                      style={[
-                        styles.storyBadge,
-                        {
-                          borderColor: colors.background,
-                          backgroundColor:
-                            st.badge_type === 'live' ? colors.success : colors.primary,
-                        },
-                      ]}
-                    />
-                  </View>
-                  <Text numberOfLines={1} style={[styles.storyName, { color: colors.text }]}>
-                    {st.dog_name}
-                  </Text>
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.storySub, { color: colors.accentLight }]}
-                  >
-                    {st.status_label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-        </ScrollView>
-
-        {/* Feed de la Manada (Filtrado estrictamente por amigos accepted + usuario activo) */}
-        <View style={[styles.sectionHeader, { marginTop: 18 }]}>
-          <View style={styles.sectionTitleRow}>
-            <MaterialCommunityIcons
-              name="view-agenda-outline"
-              size={19}
-              color={colors.primary}
-            />
-            <Text style={[styles.sectionTitle, { color: colors.text }]}>
-              Feed de la Manada
-            </Text>
-          </View>
-          <Pressable
-            onPress={() =>
-              setFeedFilter((f) =>
-                f === 'all' ? 'friends' : f === 'friends' ? 'recaps' : 'all',
-              )
-            }
-            style={styles.filterBtn}
-          >
-            <Text style={[styles.filterText, { color: colors.accentLight }]}>
-              {feedFilter === 'all'
-                ? 'Amigos + Recaps 3D'
-                : feedFilter === 'friends'
-                  ? 'Solo Amigos'
-                  : 'Solo Recaps 3D'}
-            </Text>
-            <MaterialCommunityIcons name="tune-variant" size={15} color={colors.accentLight} />
-          </Pressable>
-        </View>
 
         {/* Publicaciones de Amigos Confirmados (SQLite social_posts) */}
         {(feedFilter === 'all' || feedFilter === 'friends') &&

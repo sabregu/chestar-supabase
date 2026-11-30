@@ -11,6 +11,9 @@ interface PawPalsHeaderProps {
   subtitle?: string;
   avatarUri?: string;
   onSearchPress?: () => void;
+  onFilterPress?: () => void;
+  filterLabel?: string;
+  filterActive?: boolean;
   onNotificationsPress?: () => void;
 }
 
@@ -19,6 +22,9 @@ export function PawPalsHeader({
   subtitle,
   avatarUri,
   onSearchPress,
+  onFilterPress,
+  filterLabel,
+  filterActive,
   onNotificationsPress,
 }: PawPalsHeaderProps) {
   const insets = useSafeAreaInsets();
@@ -68,6 +74,37 @@ export function PawPalsHeader({
               ]}
             >
               <MaterialCommunityIcons name="magnify" size={21} color={colors.textMuted} />
+            </Pressable>
+          )}
+          {onFilterPress && (
+            <Pressable
+              accessibilityLabel={filterLabel ? `Filtro: ${filterLabel}` : 'Filtrar'}
+              onPress={onFilterPress}
+              style={({ pressed }) => [
+                filterLabel ? styles.filterPillBtn : styles.iconBtn,
+                {
+                  backgroundColor: filterActive ? colors.primaryContainer : colors.surfaceHigh,
+                  borderColor: filterActive ? colors.primary : colors.border,
+                },
+                pressed && { opacity: 0.8 },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name="tune-variant"
+                size={17}
+                color={filterActive ? colors.primary : colors.accentLight}
+              />
+              {filterLabel ? (
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.filterPillText,
+                    { color: filterActive ? colors.primary : colors.accentLight },
+                  ]}
+                >
+                  {filterLabel}
+                </Text>
+              ) : null}
             </Pressable>
           )}
           {onNotificationsPress && (
@@ -150,6 +187,20 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  filterPillBtn: {
+    height: 38,
+    paddingHorizontal: 11,
+    borderRadius: 19,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+  },
+  filterPillText: {
+    fontSize: 11.5,
+    fontWeight: '800',
   },
   avatarBtn: {
     width: 36,

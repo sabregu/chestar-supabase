@@ -1,10 +1,10 @@
 <libraries>
   <library
       name=":@@:expo-modules-core::release"
-      jars="/var/home/Sabregu/.gradle/caches/8.14.3/transforms/4c343c13f45e3bf3aced32960e61391e/transformed/out/jars/classes.jar:/var/home/Sabregu/.gradle/caches/8.14.3/transforms/4c343c13f45e3bf3aced32960e61391e/transformed/out/jars/libs/R.jar"
+      jars="/var/home/Sabregu/.gradle/caches/8.14.3/transforms/e567d1e75cf0a2417a58af26e9376c2c/transformed/out/jars/classes.jar:/var/home/Sabregu/.gradle/caches/8.14.3/transforms/e567d1e75cf0a2417a58af26e9376c2c/transformed/out/jars/libs/R.jar"
       resolved="host.exp.exponent:expo-modules-core:3.0.30"
       provided="true"
-      folder="/var/home/Sabregu/.gradle/caches/8.14.3/transforms/4c343c13f45e3bf3aced32960e61391e/transformed/out"
+      folder="/var/home/Sabregu/.gradle/caches/8.14.3/transforms/e567d1e75cf0a2417a58af26e9376c2c/transformed/out"
       manifest="AndroidManifest.xml"
       resFolder="res"
       assetsFolder="assets"
