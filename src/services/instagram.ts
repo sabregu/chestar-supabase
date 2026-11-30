@@ -1,14 +1,13 @@
 /**
- * Compartir EXCLUSIVAMENTE en Instagram (Historias o Feed/Reels).
+ * Compartir EXCLUSIVAMENTE en Instagram mediante react-native-share
+ * sin depender de FACEBOOK_APP_ID.
  * No se usa el menú genérico de compartir del sistema.
  */
+import * as FileSystem from 'expo-file-system/legacy';
 import { Linking } from 'react-native';
-import Share from 'react-native-share';
+import Share, { type ShareSingleOptions, type Social } from 'react-native-share';
 
 export const INSTAGRAM_PACKAGE = 'com.instagram.android';
-export type InstagramTarget = 'stories' | 'feed';
-
-const FACEBOOK_APP_ID = process.env.EXPO_PUBLIC_FACEBOOK_APP_ID ?? '';
 
 export class InstagramNotInstalledError extends Error {
   constructor() {
@@ -17,12 +16,19 @@ export class InstagramNotInstalledError extends Error {
   }
 }
 
+export class VideoFileError extends Error {
+  constructor(message = 'No se encontró el archivo de video (.mp4) para compartir.') {
+    super(message);
+    this.name = 'VideoFileError';
+  }
+}
+
 export async function isInstagramInstalled(): Promise<boolean> {
   try {
     const { isInstalled } = await Share.isPackageInstalled(INSTAGRAM_PACKAGE);
     if (isInstalled) return true;
   } catch {
-    // seguimos con Linking
+    // fallback con Linking
   }
   try {
     return await Linking.canOpenURL('instagram://app');
@@ -37,34 +43,39 @@ export function openInstagramInStore() {
   );
 }
 
-export function hasFacebookAppId(): boolean {
-  return FACEBOOK_APP_ID.length > 0;
-}
+export async function shareVideoToInstagram(videoUri: string): Promise<void> {
+  if (!videoUri || !videoUri.trim()) {
+    throw new VideoFileError();
+  }
 
-type ShareSingleOptions = Parameters<typeof Share.shareSingle>[0];
+  const sourceUri = videoUri.startsWith('file://') ? videoUri : `file://${videoUri}`;
 
-export async function shareVideoToInstagram(videoUri: string, target: InstagramTarget): Promise<void> {
-  if (!(await isInstagramInstalled())) throw new InstagramNotInstalledError();
+  const info = await FileSystem.getInfoAsync(sourceUri);
+  if (!info.exists) {
+    throw new VideoFileError('El archivo de video ya no existe en el almacenamiento local. Volvé a generarlo.');
+  }
 
-  const uri = videoUri.startsWith('file://') ? videoUri : `file://${videoUri}`;
+  if (!(await isInstagramInstalled())) {
+    throw new InstagramNotInstalledError();
+  }
 
-  const options: ShareSingleOptions =
-    target === 'stories'
-      ? ({
-          social: Share.Social.INSTAGRAM_STORIES,
-          appId: FACEBOOK_APP_ID,
-          backgroundVideo: uri,
-        } as ShareSingleOptions)
-      : ({
-          social: Share.Social.INSTAGRAM,
-          url: uri,
-          type: 'video/mp4',
-        } as ShareSingleOptions);
+  // Copiamos el MP4 a cacheDirectory para que FileProvider (com.sabregu.paseorecap.rnshare.fileprovider)
+  // genere siempre un content:// URI válido con permisos de lectura para Instagram.
+  const shareCacheUri = `${FileSystem.cacheDirectory}paseo-recap-share.mp4`;
+  await FileSystem.deleteAsync(shareCacheUri, { idempotent: true }).catch(() => undefined);
+  await FileSystem.copyAsync({ from: sourceUri, to: shareCacheUri });
+
+  const options: ShareSingleOptions = {
+    social: Share.Social.INSTAGRAM as Social.Instagram,
+    url: shareCacheUri,
+    type: 'video/mp4',
+    forceDialog: false,
+    useInternalStorage: true,
+  };
 
   try {
     await Share.shareSingle(options);
   } catch (e: unknown) {
-    // El usuario cerró Instagram sin publicar: no es un error real.
     const message = e instanceof Error ? e.message : String(e);
     if (/cancel|dismiss/i.test(message)) return;
     throw e;

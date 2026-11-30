@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Paseo Recap (Instalar y Abrir en Celular)
+Comment=Instala la última versión de Paseo Recap en el celular conectado por USB y la abre
+Exec=bash -c 'export PATH="/home/Sabregu/Android/Sdk/platform-tools:/home/linuxbrew/.linuxbrew/bin:$PATH"; adb install -r /home/Sabregu/paseo-recap/PaseoRecap.apk && adb shell am start -n com.sabregu.paseorecap/.MainActivity'
+Icon=/home/Sabregu/paseo-recap/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp
+Terminal=true
+Categories=Development;Utility;

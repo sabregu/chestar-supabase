@@ -1,19 +1,35 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useVideoPlayer, VideoView } from 'expo-video';
-import React, { useCallback, useState } from 'react';
-import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { PrimaryButton } from '@/components/PrimaryButton';
+import { RecapStage } from '@/components/RecapStage';
 import { COLORS } from '@/constants';
-import { getWalk, getWalkPhotos, type WalkPhoto, type WalkWithStats } from '@/db/database';
 import {
-  hasFacebookAppId,
+  DEFAULT_AVATARS,
+  getDogAvatar,
+  getHumanAvatar,
+  type SelectedAvatars,
+} from '@/constants/avatars';
+import {
+  getRoutePoints,
+  getSelectedAvatars,
+  getWalk,
+  getWalkPhotos,
+  type WalkPhoto,
+  type WalkWithStats,
+} from '@/db/database';
+import { buildChoreography, type Choreography } from '@/recap/choreography';
+import {
   InstagramNotInstalledError,
   openInstagramInStore,
   shareVideoToInstagram,
-  type InstagramTarget,
+  VideoFileError,
 } from '@/services/instagram';
+import { resolveMatchedWalkRoute } from '@/services/mapMatching';
+import { useAppTheme } from '@/theme/ThemeContext';
 import { formatDate, formatDistance, formatDuration, formatTime } from '@/utils/format';
 
 function VideoPreview({ uri }: { uri: string }) {
@@ -25,115 +41,177 @@ function VideoPreview({ uri }: { uri: string }) {
   return <VideoView player={player} style={styles.video} contentFit="contain" nativeControls={false} />;
 }
 
+/**
+ * Previsualización 3D interactiva en vivo usando exactamente el mismo `RecapStage` (`Map3DView`)
+ * con edificios 3D, iluminación 3D y los modelos `.glb` de Persona + Perro avanzando por la ruta.
+ */
+function Live3DStagePreview({
+  choreography,
+  walk,
+  avatars,
+  width,
+  height,
+}: {
+  choreography: Choreography;
+  walk: WalkWithStats;
+  avatars: SelectedAvatars;
+  width: number;
+  height: number;
+}) {
+  const [frameIdx, setFrameIdx] = useState(0);
+
+  useEffect(() => {
+    const total = choreography.frames.length;
+    if (total <= 1) return;
+    const interval = setInterval(() => {
+      setFrameIdx((prev) => (prev + 2) % total);
+    }, 66);
+    return () => clearInterval(interval);
+  }, [choreography]);
+
+  const frame = choreography.frames[Math.min(frameIdx, choreography.frames.length - 1)];
+  const humanAvatar = getHumanAvatar(avatars.humanId);
+  const dogAvatar = getDogAvatar(avatars.dogId);
+
+  return (
+    <RecapStage
+      width={width}
+      height={height}
+      choreography={choreography}
+      frame={frame}
+      humanAvatar={humanAvatar}
+      dogAvatar={dogAvatar}
+      walkStartedAt={walk.started_at}
+      walkDurationSeconds={walk.duration_seconds}
+    />
+  );
+}
+
 export default function WalkDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  const { colors } = useAppTheme();
+  const window = useWindowDimensions();
+  const stageWidth = Math.floor((window.width - 32) * 0.82);
+  const stageHeight = Math.floor((stageWidth * 16) / 9);
+
   const [walk, setWalk] = useState<WalkWithStats | null>(null);
   const [photos, setPhotos] = useState<WalkPhoto[]>([]);
+  const [choreo, setChoreo] = useState<Choreography | null>(null);
+  const [avatars, setAvatars] = useState<SelectedAvatars>(DEFAULT_AVATARS);
   const [videoUri, setVideoUri] = useState<string | null>(null);
-  const [target, setTarget] = useState<InstagramTarget>('stories');
   const [sharing, setSharing] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
+      let alive = true;
       (async () => {
-        const [w, p] = await Promise.all([getWalk(id), getWalkPhotos(id)]);
+        const [w, pts, phs, savedAvatars] = await Promise.all([
+          getWalk(id),
+          getRoutePoints(id),
+          getWalkPhotos(id),
+          getSelectedAvatars(),
+        ]);
+        if (!alive || !w) return;
         setWalk(w);
-        setPhotos(p);
-        if (w?.video_uri) {
+        setPhotos(phs);
+        setAvatars(savedAvatars);
+
+        if (w.video_uri) {
           const info = await FileSystem.getInfoAsync(w.video_uri);
-          setVideoUri(info.exists ? w.video_uri : null);
+          if (alive) setVideoUri(info.exists ? w.video_uri : null);
         } else {
           setVideoUri(null);
         }
+
+        const matchedCoords = await resolveMatchedWalkRoute(id, pts, phs);
+        if (!alive) return;
+        const c = buildChoreography(pts, phs, { width: stageWidth, height: stageHeight }, matchedCoords);
+        setChoreo(c);
       })().catch((e) => console.error(e));
-    }, [id]),
+      return () => {
+        alive = false;
+      };
+    }, [id, stageWidth, stageHeight]),
   );
 
-  const doShare = async (t: InstagramTarget) => {
-    if (!videoUri) return;
+  const goGenerate = () => router.push({ pathname: '/recap/[walkId]', params: { walkId: id } });
+
+  const onShare = async () => {
+    if (!videoUri) {
+      // Si aún no se exportó el MP4 desde el mapa 3D, ir directo al renderizador 3D
+      goGenerate();
+      return;
+    }
     setSharing(true);
     try {
-      await shareVideoToInstagram(videoUri, t);
+      await shareVideoToInstagram(videoUri);
     } catch (e) {
       if (e instanceof InstagramNotInstalledError) {
-        Alert.alert('Instagram no está instalado', 'Instalá Instagram para compartir tu video.', [
+        Alert.alert('Instagram no está instalado', 'Instalá Instagram en tu teléfono para compartir el video.', [
           { text: 'Cancelar', style: 'cancel' },
           { text: 'Ir a Play Store', onPress: openInstagramInStore },
         ]);
+      } else if (e instanceof VideoFileError) {
+        Alert.alert('Error con el archivo de video', e.message);
       } else {
-        Alert.alert('No se pudo compartir', e instanceof Error ? e.message : String(e));
+        Alert.alert('No se pudo compartir en Instagram', e instanceof Error ? e.message : String(e));
       }
     } finally {
       setSharing(false);
     }
   };
 
-  const onShare = () => {
-    if (target === 'stories' && !hasFacebookAppId()) {
-      Alert.alert(
-        'Falta el Facebook App ID',
-        'Instagram exige un Facebook App ID para compartir en Historias (EXPO_PUBLIC_FACEBOOK_APP_ID). Podés compartirlo en Feed/Reels mientras tanto.',
-        [
-          { text: 'Cancelar', style: 'cancel' },
-          { text: 'Usar Feed / Reels', onPress: () => { setTarget('feed'); doShare('feed'); } },
-        ],
-      );
-      return;
-    }
-    doShare(target);
-  };
-
-  const goGenerate = () => router.push({ pathname: '/recap/[walkId]', params: { walkId: id } });
-
-  if (!walk) return <View style={styles.container} />;
+  if (!walk) return <View style={[styles.container, { backgroundColor: colors.background }]} />;
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={[styles.container, { backgroundColor: colors.background }]}
+      contentContainerStyle={styles.content}
+    >
       <Stack.Screen options={{ title: formatDate(walk.started_at) }} />
 
       <View style={styles.stats}>
-        <Stat label="Duración" value={formatDuration(walk.duration_seconds)} />
-        <Stat label="Distancia" value={formatDistance(walk.distance_meters)} />
-        <Stat label="Fotos" value={String(walk.photo_count)} />
+        <Stat label="Duración" value={formatDuration(walk.duration_seconds)} colors={colors} />
+        <Stat label="Distancia" value={formatDistance(walk.distance_meters)} colors={colors} />
+        <Stat label="Fotos" value={String(walk.photo_count)} colors={colors} />
       </View>
 
-      {videoUri ? (
-        <>
-          <View style={styles.videoWrap}>
-            <VideoPreview uri={videoUri} />
-          </View>
+      <View style={[styles.videoWrap, { width: stageWidth, height: stageHeight }]}>
+        {videoUri ? (
+          <VideoPreview uri={videoUri} />
+        ) : choreo ? (
+          <Live3DStagePreview
+            choreography={choreo}
+            walk={walk}
+            avatars={avatars}
+            width={stageWidth}
+            height={stageHeight}
+          />
+        ) : null}
+      </View>
 
-          <View style={styles.segment}>
-            {(['stories', 'feed'] as const).map((t) => (
-              <Pressable key={t} onPress={() => setTarget(t)} style={[styles.segmentItem, target === t && styles.segmentActive]}>
-                <Text style={[styles.segmentText, target === t && styles.segmentTextActive]}>
-                  {t === 'stories' ? 'Historias' : 'Feed / Reels'}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-
-          <PrimaryButton big variant="instagram" title="Compartir en Instagram" onPress={onShare} loading={sharing} />
-          <Pressable onPress={goGenerate} style={styles.link}>
-            <Text style={styles.linkText}>Volver a generar el video</Text>
-          </Pressable>
-        </>
-      ) : (
-        <View style={styles.noVideo}>
-          <Text style={styles.noVideoEmoji}>🎞️</Text>
-          <Text style={styles.noVideoText}>Este paseo todavía no tiene video recap.</Text>
-          <PrimaryButton big title="Generar video del paseo" onPress={goGenerate} style={{ alignSelf: 'stretch', marginTop: 16 }} />
-        </View>
-      )}
+      <PrimaryButton
+        big
+        variant="instagram"
+        title="Compartir en Instagram"
+        onPress={onShare}
+        loading={sharing}
+        style={{ backgroundColor: colors.primary }}
+      />
+      <Pressable onPress={goGenerate} style={styles.link}>
+        <Text style={[styles.linkText, { color: colors.accentLight }]}>
+          {videoUri ? 'Volver a generar el video en 3D' : 'Exportar MP4 3D con el avatar actual'}
+        </Text>
+      </Pressable>
 
       {photos.length > 0 && (
         <>
-          <Text style={styles.sectionTitle}>Momentos capturados</Text>
+          <Text style={[styles.sectionTitle, { color: colors.text }]}>Momentos capturados</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
             {photos.map((p) => (
               <View key={p.id}>
                 <Image source={{ uri: p.photo_uri }} style={styles.thumb} resizeMethod="resize" />
-                <Text style={styles.thumbTime}>{formatTime(p.timestamp)}</Text>
+                <Text style={[styles.thumbTime, { color: colors.textMuted }]}>{formatTime(p.timestamp)}</Text>
               </View>
             ))}
           </ScrollView>
@@ -143,11 +221,19 @@ export default function WalkDetailScreen() {
   );
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+function Stat({
+  label,
+  value,
+  colors,
+}: {
+  label: string;
+  value: string;
+  colors: { surface: string; border: string; text: string; textMuted: string };
+}) {
   return (
-    <View style={styles.stat}>
-      <Text style={styles.statValue}>{value}</Text>
-      <Text style={styles.statLabel}>{label}</Text>
+    <View style={[styles.stat, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      <Text style={[styles.statValue, { color: colors.text }]}>{value}</Text>
+      <Text style={[styles.statLabel, { color: colors.textMuted }]}>{label}</Text>
     </View>
   );
 }
@@ -168,38 +254,15 @@ const styles = StyleSheet.create({
   statValue: { fontSize: 18, fontWeight: '900', color: COLORS.text },
   statLabel: { fontSize: 12, color: COLORS.textMuted, marginTop: 2 },
   videoWrap: {
-    width: '78%',
-    aspectRatio: 9 / 16,
     alignSelf: 'center',
-    borderRadius: 20,
+    borderRadius: 22,
     overflow: 'hidden',
     backgroundColor: '#000',
     marginBottom: 16,
   },
   video: { width: '100%', height: '100%' },
-  segment: {
-    flexDirection: 'row',
-    backgroundColor: COLORS.border,
-    borderRadius: 14,
-    padding: 4,
-    marginBottom: 12,
-  },
-  segmentItem: { flex: 1, paddingVertical: 10, borderRadius: 10, alignItems: 'center' },
-  segmentActive: { backgroundColor: COLORS.surface },
-  segmentText: { fontWeight: '700', color: COLORS.textMuted },
-  segmentTextActive: { color: COLORS.instagram },
   link: { alignItems: 'center', paddingVertical: 14 },
   linkText: { color: COLORS.primaryDark, fontWeight: '700' },
-  noVideo: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 20,
-    padding: 24,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  noVideoEmoji: { fontSize: 44 },
-  noVideoText: { fontSize: 16, color: COLORS.text, marginTop: 8, textAlign: 'center' },
   sectionTitle: { fontSize: 17, fontWeight: '800', color: COLORS.text, marginTop: 16, marginBottom: 10 },
   thumb: { width: 96, height: 128, borderRadius: 12, backgroundColor: '#EEE' },
   thumbTime: { fontSize: 12, color: COLORS.textMuted, textAlign: 'center', marginTop: 4 },

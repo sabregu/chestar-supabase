@@ -8,7 +8,7 @@ Mapbox.setAccessToken(token);
 // Sin telemetría: la app es 100% local para un único usuario.
 Mapbox.setTelemetryEnabled(false);
 
-/** Estilo con fuente "composite" (capa "building") para extruir edificios 3D. */
-export const MAP_STYLE_URL = Mapbox.StyleURL.Street;
+/** Estilo 3D Mapbox Standard con edificios 3D, árboles, monumentos e iluminación 3D nativa. */
+export const MAP_STYLE_URL = 'mapbox://styles/mapbox/standard';
 
 export default Mapbox;

@@ -55,9 +55,6 @@ paseo-recap/
    * Crear cuenta en <https://account.mapbox.com/>.
    * Copiar el **Public Token (`pk.*`)** para `EXPO_PUBLIC_MAPBOX_TOKEN`.
    * Crear un **Secret Token (`sk.*`)** con el scope `DOWNLOADS:READ` para que Gradle descargue el SDK nativo de Mapbox (`RNMAPBOX_MAPS_DOWNLOAD_TOKEN`).
-3. **Facebook App ID** (gratuito, requerido por Meta cuando se comparte a **Instagram Stories**):
-   * Crear una app en <https://developers.facebook.com/apps/> y copiar el **App ID** en `EXPO_PUBLIC_FACEBOOK_APP_ID`.
-   * *(Para compartir a Feed/Reels con `Share.Social.INSTAGRAM` no es obligatorio).*
 
 ---
 
@@ -77,11 +74,7 @@ paseo-recap/
    Editar `.env` con tus claves:
    ```dotenv
    EXPO_PUBLIC_MAPBOX_TOKEN=pk.tu_token_publico
-   EXPO_PUBLIC_FACEBOOK_APP_ID=123456789012345
-   ```
-   Y exportar el token de descarga de Mapbox para Gradle:
-   ```bash
-   export RNMAPBOX_MAPS_DOWNLOAD_TOKEN=sk.tu_token_secreto_con_downloads_read
+   RNMAPBOX_MAPS_DOWNLOAD_TOKEN=sk.tu_token_secreto_con_downloads_read
    ```
 
 3. **Generar el proyecto nativo Android y verificar `AndroidManifest.xml`:**

@@ -49,9 +49,9 @@ export default function CameraScreen() {
 
   const leave = () => {
     const routes = navigation.getState()?.routes ?? [];
-    const cameFromWalk = routes.some((r) => r.name === 'active-walk');
+    const cameFromWalk = routes.some((r) => r.name === 'walk/active' || r.name === 'active-walk');
     if (cameFromWalk && router.canGoBack()) router.back();
-    else router.replace('/active-walk');
+    else router.replace('/walk/active');
   };
 
   const takePhoto = async () => {

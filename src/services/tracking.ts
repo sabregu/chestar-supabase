@@ -2,7 +2,13 @@ import * as Location from 'expo-location';
 import { Linking } from 'react-native';
 
 import { LOCATION_INTERVAL_MS, LOCATION_TASK_NAME } from '@/constants';
-import { completeWalk, createWalk, getActiveWalk, type Walk } from '@/db/database';
+import {
+  completeWalk,
+  createWalk,
+  getActiveWalk,
+  getPawPalsSettings,
+  type Walk,
+} from '@/db/database';
 import { requestNotificationPermission } from '@/services/notifications';
 import { cancelPhotoPrompts, scheduleNextPhotoPrompt } from '@/services/photoScheduler';
 
@@ -78,13 +84,18 @@ export async function startWalk(): Promise<Walk> {
   const walk = await createWalk();
   try {
     await startLocationUpdates();
-    await scheduleNextPhotoPrompt(walk.id);
+    const settings = await getPawPalsSettings();
+    if (settings.autoPhotosEnabled) {
+      await scheduleNextPhotoPrompt(walk.id);
+    }
   } catch (e) {
     await completeWalk(walk.id).catch(() => undefined);
     throw e;
   }
   return walk;
 }
+
+export const startTracking = startWalk;
 
 /** Si la app se reinició con un paseo activo, re-asegura el servicio GPS. */
 export async function ensureTrackingForActiveWalk(): Promise<void> {

@@ -9,7 +9,9 @@
  *  3. Que el servicio de ubicación de expo-location declare
  *     android:foregroundServiceType="location" (obligatorio en Android 14+).
  */
-const { withAndroidManifest, AndroidConfig } = require('expo/config-plugins');
+const fs = require('fs');
+const path = require('path');
+const { withAndroidManifest, withDangerousMod, AndroidConfig } = require('expo/config-plugins');
 
 const REQUIRED_PERMISSIONS = [
   'android.permission.ACCESS_FINE_LOCATION',
@@ -86,13 +88,37 @@ function ensureLocationForegroundService(androidManifest) {
 }
 
 function withAndroidConfig(config) {
-  return withAndroidManifest(config, (cfg) => {
+  config = withAndroidManifest(config, (cfg) => {
     const androidManifest = cfg.modResults;
     ensurePermissions(androidManifest.manifest);
     ensureQueries(androidManifest.manifest);
     ensureLocationForegroundService(androidManifest);
     return cfg;
   });
+
+  // Garantiza que FileProvider de react-native-share exponga tanto cacheDir como filesDir (documentDirectory)
+  config = withDangerousMod(config, [
+    'android',
+    async (cfg) => {
+      const xmlDir = path.join(cfg.modRequest.platformProjectRoot, 'app/src/main/res/xml');
+      fs.mkdirSync(xmlDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(xmlDir, 'share_download_paths.xml'),
+        `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-path name="rnshare1" path="Download/" />
+    <cache-path name="rnshare2" path="/" />
+    <files-path name="rnshare3" path="/" />
+    <external-cache-path name="rnshare4" path="/" />
+    <external-files-path name="rnshare5" path="/" />
+</paths>
+`,
+      );
+      return cfg;
+    },
+  ]);
+
+  return config;
 }
 
 module.exports = withAndroidConfig;

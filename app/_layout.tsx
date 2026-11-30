@@ -2,12 +2,15 @@ import { router, Stack } from 'expo-router';
 import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect } from 'react';
+import { PaperProvider } from 'react-native-paper';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { COLORS } from '@/constants';
-import { getActiveWalk, getDb } from '@/db/database';
+import { getActiveWalk, getDb, notifyCommunityChanged } from '@/db/database';
+import { seedDemoWalkIfNeeded } from '@/services/demoWalk';
 import '@/services/mapbox';
 import { ensureNotificationChannel, isPhotoPromptData } from '@/services/notifications';
+import { seedTestCommunityIfEmpty } from '@/services/socialSeed';
+import { ThemeProvider, useAppTheme } from '@/theme/ThemeContext';
 
 const handledResponses = new Set<string>();
 
@@ -24,11 +27,10 @@ function useNotificationObserver() {
       const data = request.content.data;
       if (!isPhotoPromptData(data)) return;
       const active = await getActiveWalk();
-      if (!mounted || !active || active.id !== data.walkId) return; // aviso de un paseo ya terminado
+      if (!mounted || !active || active.id !== data.walkId) return;
       router.push({ pathname: '/camera', params: { walkId: data.walkId, promptId: request.identifier } });
     };
 
-    // App abierta en frío desde la notificación
     const last = Notifications.getLastNotificationResponse();
     if (last) {
       redirect(last);
@@ -45,28 +47,25 @@ function useNotificationObserver() {
   }, []);
 }
 
-export default function RootLayout() {
-  useNotificationObserver();
-
-  useEffect(() => {
-    getDb().catch((e) => console.error('DB init', e));
-    ensureNotificationChannel().catch(() => undefined);
-  }, []);
+function ThemedRootNavigator() {
+  const { colors, paperTheme } = useAppTheme();
 
   return (
-    <SafeAreaProvider>
-      <StatusBar style="dark" />
+    <PaperProvider theme={paperTheme}>
+      <StatusBar style={colors.mode === 'dark' ? 'light' : 'dark'} />
       <Stack
         screenOptions={{
-          headerStyle: { backgroundColor: COLORS.background },
-          headerTintColor: COLORS.text,
+          headerStyle: { backgroundColor: colors.surface },
+          headerTintColor: colors.text,
           headerTitleStyle: { fontWeight: '800' },
           headerShadowVisible: false,
-          contentStyle: { backgroundColor: COLORS.background },
+          contentStyle: { backgroundColor: colors.background },
         }}
       >
-        <Stack.Screen name="index" options={{ title: 'Paseo Recap 🐾' }} />
-        <Stack.Screen name="active-walk" options={{ title: 'Paseo en curso' }} />
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="walk/live" options={{ headerShown: false }} />
+        <Stack.Screen name="walk/active" options={{ title: 'Paseo en curso 🐾' }} />
+        <Stack.Screen name="active-walk" options={{ title: 'Paseo en curso 🐾' }} />
         <Stack.Screen
           name="camera"
           options={{ headerShown: false, presentation: 'fullScreenModal', animation: 'fade' }}
@@ -75,8 +74,30 @@ export default function RootLayout() {
           name="recap/[walkId]"
           options={{ headerShown: false, gestureEnabled: false }}
         />
-        <Stack.Screen name="walk/[id]" options={{ title: 'Tu paseo' }} />
+        <Stack.Screen name="walk/[id]" options={{ title: 'Recap del Paseo' }} />
       </Stack>
+    </PaperProvider>
+  );
+}
+
+export default function RootLayout() {
+  useNotificationObserver();
+
+  useEffect(() => {
+    (async () => {
+      await getDb();
+      await seedTestCommunityIfEmpty();
+      await seedDemoWalkIfNeeded();
+      notifyCommunityChanged();
+    })().catch((e) => console.error('DB / demo init', e));
+    ensureNotificationChannel().catch(() => undefined);
+  }, []);
+
+  return (
+    <SafeAreaProvider>
+      <ThemeProvider>
+        <ThemedRootNavigator />
+      </ThemeProvider>
     </SafeAreaProvider>
   );
 }

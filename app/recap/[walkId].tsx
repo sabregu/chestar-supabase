@@ -1,18 +1,23 @@
 /**
  * RecapGeneratorScreen
  *
- * Reproduce la coreografía cuadro por cuadro sobre el mapa 3D (TextureView) y
- * envía cada cuadro compuesto (mapa + overlays) al módulo nativo Kotlin que lo
- * codifica con MediaCodec + MediaMuxer a un MP4 H.264 1080x1920 (9:16).
+ * 1) Ajusta la ruta a calles y senderos peatonales de plazas con Mapbox Map Matching (`walking`).
+ * 2) Calcula la coreografía de 18 a 28 segundos (estándar Instagram Story) con el par
+ *    Persona + Perro 3D seleccionado.
+ * 3) Reproduce cuadro por cuadro sobre el mapa 3D (TextureView) y codifica con MediaCodec +
+ *    MediaMuxer a un MP4 H.264 1080x1920 (9:16).
  */
 import * as FileSystem from 'expo-file-system/legacy';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { router, useLocalSearchParams } from 'expo-router';
+import { useVideoPlayer, VideoView } from 'expo-video';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
   AppState,
   BackHandler,
   findNodeHandle,
+  Pressable,
   StyleSheet,
   Text,
   useWindowDimensions,
@@ -24,27 +29,55 @@ import LocalVideoEncoder from '../../modules/local-video-encoder';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { RecapStage } from '@/components/RecapStage';
 import { COLORS, VIDEO_BITRATE, VIDEO_FPS, VIDEO_HEIGHT, VIDEO_WIDTH } from '@/constants';
-import { getRoutePoints, getWalk, getWalkPhotos, setWalkVideoUri, type WalkWithStats } from '@/db/database';
+import {
+  DEFAULT_AVATARS,
+  getDogAvatar,
+  getHumanAvatar,
+  type SelectedAvatars,
+} from '@/constants/avatars';
+import {
+  getRoutePoints,
+  getSelectedAvatars,
+  getWalk,
+  getWalkPhotos,
+  setWalkVideoUri,
+  type WalkWithStats,
+} from '@/db/database';
 import { buildChoreography, cameraChanged, type Choreography, type FrameSpec } from '@/recap/choreography';
+import {
+  InstagramNotInstalledError,
+  openInstagramInStore,
+  shareVideoToInstagram,
+  VideoFileError,
+} from '@/services/instagram';
+import { resolveMatchedWalkRoute } from '@/services/mapMatching';
 import { MAPBOX_TOKEN_CONFIGURED } from '@/services/mapbox';
 
 const VIDEOS_DIR = `${FileSystem.documentDirectory}videos/`;
 const KEEP_AWAKE_TAG = 'recap-render';
-const PANEL_HEIGHT = 150;
+const PANEL_HEIGHT = 170;
 
-type Phase = 'loading' | 'waiting-map' | 'rendering' | 'finishing' | 'error';
+type Phase = 'loading' | 'matching-route' | 'waiting-map' | 'rendering' | 'finishing' | 'ready' | 'error';
 
 class RenderCancelled extends Error {}
 
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
 
+function LoopPreview({ uri, width, height }: { uri: string; width: number; height: number }) {
+  const player = useVideoPlayer(uri, (p) => {
+    p.loop = true;
+    p.muted = true;
+    p.play();
+  });
+  return <VideoView player={player} style={{ width, height }} contentFit="contain" nativeControls={false} />;
+}
+
 export default function RecapGeneratorScreen() {
   const { walkId } = useLocalSearchParams<{ walkId: string }>();
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
 
-  // Escenario 9:16 lo más grande posible (más píxeles capturados = mejor calidad).
   const stage = useMemo(() => {
     const maxH = window.height - insets.top - insets.bottom - PANEL_HEIGHT;
     const width = Math.floor(Math.min(window.width, (maxH * 9) / 16));
@@ -53,12 +86,15 @@ export default function RecapGeneratorScreen() {
 
   const [walk, setWalk] = useState<WalkWithStats | null>(null);
   const [choreo, setChoreo] = useState<Choreography | null>(null);
+  const [selectedAvatars, setSelectedAvatarsState] = useState<SelectedAvatars>(DEFAULT_AVATARS);
   const [frameIndex, setFrameIndex] = useState(0);
   const [phase, setPhase] = useState<Phase>('loading');
   const [progress, setProgress] = useState(0);
   const [eta, setEta] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [generatedVideoUri, setGeneratedVideoUri] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
 
   const stageRef = useRef<View | null>(null);
   const idleWaiters = useRef<Array<() => void>>([]);
@@ -67,18 +103,28 @@ export default function RecapGeneratorScreen() {
   const cancelRef = useRef(false);
   const runningRef = useRef(false);
 
-  // --- Carga de datos y coreografía ---------------------------------------------
+  // --- Carga de datos, Map Matching peatonal y coreografía (18-28s) --------------
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
         if (!MAPBOX_TOKEN_CONFIGURED) throw new Error('Falta EXPO_PUBLIC_MAPBOX_TOKEN (token público pk.* de Mapbox) en .env');
         if (!LocalVideoEncoder.isAvailable()) throw new Error('El codificador nativo de video no está disponible en este build.');
-        const [w, points, photos] = await Promise.all([getWalk(walkId), getRoutePoints(walkId), getWalkPhotos(walkId)]);
+        const [w, points, photos, avatars] = await Promise.all([
+          getWalk(walkId),
+          getRoutePoints(walkId),
+          getWalkPhotos(walkId),
+          getSelectedAvatars(),
+        ]);
         if (!w) throw new Error('No se encontró el paseo.');
-        const c = buildChoreography(points, photos, stage);
         if (!alive) return;
         setWalk(w);
+        setSelectedAvatarsState(avatars);
+        setPhase('matching-route');
+
+        const matchedCoords = await resolveMatchedWalkRoute(walkId, points, photos);
+        const c = buildChoreography(points, photos, stage, matchedCoords);
+        if (!alive) return;
         setChoreo(c);
         setPhase('waiting-map');
       } catch (e) {
@@ -116,17 +162,14 @@ export default function RecapGeneratorScreen() {
       setTimeout(finish, timeoutMs);
     });
 
-  /** Aplica el cuadro i al escenario y espera a que mapa + overlays estén dibujados. */
   const applyFrame = async (c: Choreography, i: number, idleTimeout: number) => {
     const next = c.frames[i];
     const changed = cameraChanged(lastFrame.current, next);
-    // Registrar la espera ANTES del cambio para no perder el evento "idle".
     const idle = changed ? waitForIdle(idleTimeout) : null;
     lastFrame.current = next;
     setFrameIndex(i);
     await nextFrame();
     if (idle) await idle;
-    // TextureView va un cuadro detrás de la UI: dos frames extra antes de capturar.
     await nextFrame();
     await nextFrame();
   };
@@ -142,7 +185,6 @@ export default function RecapGeneratorScreen() {
     await activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => undefined);
 
     try {
-      // Esperar a que cargue el estilo y precalentar los tiles del primer cuadro.
       const loadStart = Date.now();
       while (!mapLoaded.current) {
         if (Date.now() - loadStart > 20_000) throw new Error('El mapa no terminó de cargar. ¿Hay conexión a internet para los tiles?');
@@ -188,7 +230,8 @@ export default function RecapGeneratorScreen() {
       if (previous && previous !== videoUri) {
         FileSystem.deleteAsync(previous, { idempotent: true }).catch(() => undefined);
       }
-      router.replace({ pathname: '/walk/[id]', params: { id: walk.id } });
+      setGeneratedVideoUri(videoUri);
+      setPhase('ready');
     } catch (e) {
       await LocalVideoEncoder.cancel().catch(() => undefined);
       setError(
@@ -206,18 +249,16 @@ export default function RecapGeneratorScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [choreo, walk]);
 
-  // Arranque automático una vez que hay coreografía.
   useEffect(() => {
     if (phase === 'waiting-map' && choreo) render();
   }, [phase, choreo, render, attempt]);
 
-  // La captura requiere que la vista esté visible: si la app pasa a segundo plano, se cancela.
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
       if (state !== 'active' && runningRef.current) cancelRef.current = true;
     });
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (runningRef.current) return true; // bloquear "atrás" durante el render
+      if (runningRef.current) return true;
       return false;
     });
     return () => {
@@ -229,21 +270,57 @@ export default function RecapGeneratorScreen() {
 
   const retry = () => {
     setError(null);
+    setGeneratedVideoUri(null);
     setPhase('waiting-map');
     setAttempt((a) => a + 1);
   };
 
+  const onShare = async () => {
+    if (!generatedVideoUri) {
+      Alert.alert('Archivo de video no disponible', 'El video todavía no está listo para compartir.');
+      return;
+    }
+    setSharing(true);
+    try {
+      await shareVideoToInstagram(generatedVideoUri);
+    } catch (e) {
+      if (e instanceof InstagramNotInstalledError) {
+        Alert.alert('Instagram no está instalado', 'Instalá Instagram en tu teléfono para compartir el video.', [
+          { text: 'Cancelar', style: 'cancel' },
+          { text: 'Ir a Play Store', onPress: openInstagramInStore },
+        ]);
+      } else if (e instanceof VideoFileError) {
+        Alert.alert('Error con el archivo de video', e.message);
+      } else {
+        Alert.alert('No se pudo compartir en Instagram', e instanceof Error ? e.message : String(e));
+      }
+    } finally {
+      setSharing(false);
+    }
+  };
+
+  const goDetail = () => {
+    if (walk) router.replace({ pathname: '/walk/[id]', params: { id: walk.id } });
+    else router.replace('/');
+  };
+
   const frame = choreo?.frames[Math.min(frameIndex, choreo.frames.length - 1)];
+  const humanAvatar = getHumanAvatar(selectedAvatars.humanId);
+  const dogAvatar = getDogAvatar(selectedAvatars.dogId);
 
   return (
     <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
       <View style={styles.stageWrap}>
-        {choreo && walk && frame ? (
+        {phase === 'ready' && generatedVideoUri ? (
+          <LoopPreview uri={generatedVideoUri} width={stage.width} height={stage.height} />
+        ) : choreo && walk && frame ? (
           <RecapStage
             width={stage.width}
             height={stage.height}
             choreography={choreo}
             frame={frame}
+            humanAvatar={humanAvatar}
+            dogAvatar={dogAvatar}
             walkStartedAt={walk.started_at}
             walkDurationSeconds={walk.duration_seconds}
             stageRef={stageRef}
@@ -256,7 +333,20 @@ export default function RecapGeneratorScreen() {
       </View>
 
       <View style={styles.panel}>
-        {phase === 'error' ? (
+        {phase === 'ready' ? (
+          <>
+            <PrimaryButton
+              big
+              variant="instagram"
+              title="Compartir en Instagram"
+              onPress={onShare}
+              loading={sharing}
+            />
+            <Pressable onPress={goDetail} style={styles.link}>
+              <Text style={styles.linkText}>Ir al resumen del paseo</Text>
+            </Pressable>
+          </>
+        ) : phase === 'error' ? (
           <>
             <Text style={styles.errorText}>{error}</Text>
             <View style={styles.actions}>
@@ -264,7 +354,7 @@ export default function RecapGeneratorScreen() {
               <PrimaryButton
                 title="Más tarde"
                 variant="secondary"
-                onPress={() => (walk ? router.replace({ pathname: '/walk/[id]', params: { id: walk.id } }) : router.replace('/'))}
+                onPress={goDetail}
                 style={{ flex: 1 }}
               />
             </View>
@@ -273,7 +363,13 @@ export default function RecapGeneratorScreen() {
           <>
             <View style={styles.progressHeader}>
               <Text style={styles.panelTitle}>
-                {phase === 'finishing' ? 'Guardando MP4…' : phase === 'rendering' ? 'Creando tu video 🎬' : 'Preparando el mapa 3D…'}
+                {phase === 'finishing'
+                  ? 'Guardando MP4…'
+                  : phase === 'rendering'
+                    ? `Creando tu Story (${Math.round(choreo?.durationSeconds ?? 22)}s) 🎬`
+                    : phase === 'matching-route'
+                      ? 'Ajustando ruta a veredas y plazas…'
+                      : 'Preparando mapa 3D y avatares…'}
               </Text>
               <Text style={styles.percent}>{Math.round(progress * 100)}%</Text>
             </View>
@@ -302,11 +398,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   progressHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
-  panelTitle: { fontSize: 18, fontWeight: '900', color: COLORS.text },
+  panelTitle: { fontSize: 17, fontWeight: '900', color: COLORS.text },
   percent: { fontSize: 22, fontWeight: '900', color: COLORS.primary, fontVariant: ['tabular-nums'] },
   track: { height: 12, borderRadius: 6, backgroundColor: COLORS.border, marginTop: 12, overflow: 'hidden' },
   fill: { height: '100%', backgroundColor: COLORS.primary, borderRadius: 6 },
   hint: { fontSize: 13, color: COLORS.textMuted, marginTop: 10 },
   errorText: { fontSize: 15, color: COLORS.danger, fontWeight: '600' },
   actions: { flexDirection: 'row', gap: 12, marginTop: 14 },
+  link: { alignItems: 'center', paddingTop: 12 },
+  linkText: { color: COLORS.primaryDark, fontWeight: '700' },
 });

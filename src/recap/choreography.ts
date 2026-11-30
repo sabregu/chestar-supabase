@@ -1,13 +1,16 @@
 /**
- * Coreografía determinista del video recap.
+ * Coreografía determinista del video recap (formato Instagram Story: 18 a 28 segundos).
  *
- * Se precalcula, cuadro por cuadro, la posición de la cámara sobre la ruta,
- * zoom/pitch/heading y qué tarjeta de foto está visible. El render luego
- * aplica cada cuadro al mapa, espera a que se dibuje y lo envía al encoder,
- * por lo que el MP4 resulta fluido a VIDEO_FPS sin importar cuánto tarde la captura.
+ * - Ajusta la duración total objetivo entre 18s (paseos cortos) y 28s (paseos largos),
+ *   garantizando siempre al menos 12s de desplazamiento continuo de cámara.
+ * - Calcula dinámicamente la velocidad de avance por frame (30 fps) sobre la ruta
+ *   ajustada a calles y espacios verdes.
+ * - Mantiene pitch entre 55° y 60° y zoom cercano para lucir calles, plazas y el
+ *   avatar 3D (Persona + Perro) rotando según el rumbo (bearing) de cada segmento.
  */
 import { PHOTO_CARD_SECONDS, VIDEO_FPS } from '@/constants';
 import type { RoutePoint, WalkPhoto } from '@/db/database';
+import { projectPhotosOntoRoute } from '@/services/mapMatching';
 import {
   bearingLngLat,
   clamp,
@@ -19,19 +22,22 @@ import {
   type LngLat,
 } from '@/utils/geo';
 
-// --- Parámetros visuales ---------------------------------------------------------
-const BASE_ZOOM = 16.4;
-const PHOTO_ZOOM = 17.4;
-const INTRO_START_ZOOM = 15.0;
-const BASE_PITCH = 58; // rango pedido: 50-60°
-const PHOTO_PITCH = 52;
-const OUTRO_PITCH = 50;
-const INTRO_SECONDS = 1.6;
-const OUTRO_SECONDS = 3.2;
-const METERS_PER_VIDEO_SECOND = 75;
-const MIN_TRAVEL_SECONDS = 6;
-const MAX_TRAVEL_SECONDS = 22;
-const HEADING_SMOOTHING = 0.07; // por cuadro @30fps (~0.5 s de constante de tiempo)
+// --- Parámetros visuales (vista 3D aérea inclinada 55°–60°) ----------------------
+const BASE_ZOOM = 17.05;
+const PHOTO_ZOOM = 17.85;
+const INTRO_START_ZOOM = 15.8;
+const BASE_PITCH = 58; // dentro de 55°–60°
+const PHOTO_PITCH = 56; // dentro de 55°–60°
+const OUTRO_PITCH = 55; // dentro de 55°–60°
+
+const INTRO_SECONDS = 1.4;
+const OUTRO_SECONDS = 2.6;
+const MIN_STORY_TOTAL_SECONDS = 18;
+const MAX_STORY_TOTAL_SECONDS = 28;
+const MIN_CONTINUOUS_TRAVEL_SECONDS = 12;
+
+const CAMERA_HEADING_SMOOTHING = 0.055;
+const AVATAR_HEADING_SMOOTHING = 0.18;
 
 export interface PhotoStop {
   photo: WalkPhoto;
@@ -46,10 +52,14 @@ export interface FrameSpec {
   phase: FramePhase;
   /** Segundos transcurridos dentro de la fase actual. */
   phaseT: number;
-  /** Metros recorridos sobre la ruta (para el trazado progresivo). */
+  /** Metros recorridos sobre la ruta ajustada (para el trazado progresivo). */
   distance: number;
-  /** Posición del "paseante" sobre la ruta. */
+  /** Posición actual del avatar (Persona + Perro) sobre la punta de la polilínea. */
   head: LngLat;
+  /** Rumbo (bearing 0-360°) del segmento actual para orientar el avatar 3D. */
+  avatarBearing: number;
+  /** Fase de caminata (radianes) para animar el paso del avatar 3D. */
+  stepPhase: number;
   center: LngLat;
   zoom: number;
   pitch: number;
@@ -80,13 +90,13 @@ type Segment =
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 
 /**
- * Perfil de velocidad trapezoidal: acelera, crucero, desacelera.
- * Devuelve la fracción recorrida (0-1) para el tiempo t de un tramo de duración T.
+ * Perfil de velocidad suave: desacelera gradualmente al llegar a una foto y
+ * mantiene velocidad constante y pausada durante el recorrido.
  */
-function trapezoid(t: number, T: number): number {
+function smoothTravelProgress(t: number, T: number): number {
   if (T <= 0) return 1;
-  const r = Math.min(0.9, T * 0.35);
-  const vmax = 1 / (T - r);
+  const r = Math.min(0.65, T * 0.25);
+  const vmax = 1 / Math.max(0.001, T - r);
   if (t <= 0) return 0;
   if (t >= T) return 1;
   if (t < r) return (0.5 * vmax * t * t) / r;
@@ -95,92 +105,95 @@ function trapezoid(t: number, T: number): number {
   return 1 - (0.5 * vmax * rem * rem) / r;
 }
 
-// --- Construcción -------------------------------------------------------------------
-
-/** Mantiene alineados los índices coords[i] <-> points[i] (el filtro GPS ya evita duplicados). */
-function buildCoords(points: RoutePoint[], photos: WalkPhoto[]): LngLat[] {
+function fallbackCoordsFromPoints(points: RoutePoint[], photos: WalkPhoto[]): LngLat[] {
   const coords: LngLat[] = points.map((p) => [p.longitude, p.latitude] as LngLat);
   if (coords.length === 0) {
     for (const ph of photos) coords.push([ph.longitude, ph.latitude]);
   }
-  if (coords.length === 1) coords.push([coords[0][0], coords[0][1]]);
+  if (coords.length === 1) coords.push([coords[0][0] + 0.0001, coords[0][1] + 0.0001]);
   return coords;
 }
 
-function locateStops(
-  coords: LngLat[],
-  cum: number[],
-  points: RoutePoint[],
-  photos: WalkPhoto[],
-): PhotoStop[] {
-  const sorted = [...photos].sort((a, b) => a.timestamp - b.timestamp);
-  const usePoints = points.length > 1;
-  let prev = 0;
-  return sorted.map((photo, index) => {
-    const photoCoord: LngLat = [photo.longitude, photo.latitude];
-    let best = 0;
-    if (usePoints) {
-      // Último punto registrado antes de la foto (su coordenada = último punto válido)
-      let idx = 0;
-      for (let i = 0; i < points.length; i++) {
-        if (points[i].timestamp <= photo.timestamp) idx = i;
-        else break;
-      }
-      best = Math.min(idx, coords.length - 1);
-      const nextIdx = Math.min(best + 1, coords.length - 1);
-      if (distanceLngLat(coords[nextIdx], photoCoord) < distanceLngLat(coords[best], photoCoord)) best = nextIdx;
-    } else {
-      let bestD = Infinity;
-      coords.forEach((c, i) => {
-        const d = distanceLngLat(c, photoCoord);
-        if (d < bestD) {
-          bestD = d;
-          best = i;
-        }
-      });
-    }
-    const distance = Math.max(prev, cum[best] ?? 0);
-    prev = distance;
-    return { photo, index, distance, coord: pointAtDistance(coords, cum, distance) };
-  });
-}
-
+/**
+ * Calcula los segmentos de tiempo apuntando siempre a 18–28 segundos totales
+ * (estándar de Instagram Stories) y garantizando al menos 12s de avance continuo.
+ */
 function buildSegments(totalDistance: number, stops: PhotoStop[]): Segment[] {
-  const travelBudget = clamp(totalDistance / METERS_PER_VIDEO_SECOND, MIN_TRAVEL_SECONDS, MAX_TRAVEL_SECONDS);
-  const secondsPerMeter = travelBudget / Math.max(totalDistance, 1);
-  const travelDuration = (len: number) => Math.max(len > 0.5 ? 0.6 : 0.45, len * secondsPerMeter);
+  const numPhotos = stops.length;
+  const photoPauseTotal = numPhotos * PHOTO_CARD_SECONDS;
 
-  const segments: Segment[] = [{ kind: 'intro', duration: INTRO_SECONDS }];
+  // Escala suavemente entre 18s (paseos cortos) y 28s (paseos largos / con varias fotos)
+  const distanceFactor = clamp(totalDistance / 2200, 0, 1);
+  const baseTarget = lerp(MIN_STORY_TOTAL_SECONDS, MAX_STORY_TOTAL_SECONDS - 2, distanceFactor);
+  const targetTotalSeconds = clamp(
+    baseTarget + Math.min(4.5, photoPauseTotal * 0.5),
+    MIN_STORY_TOTAL_SECONDS,
+    MAX_STORY_TOTAL_SECONDS,
+  );
+
+  // Garantizar siempre al menos 12 segundos de desplazamiento continuo de cámara
+  const availableForTravel = targetTotalSeconds - INTRO_SECONDS - OUTRO_SECONDS - photoPauseTotal;
+  const travelBudget = Math.max(MIN_CONTINUOUS_TRAVEL_SECONDS, availableForTravel);
+
+  const safeDistance = Math.max(totalDistance, 1);
+  const secondsPerMeter = travelBudget / safeDistance;
+
+  // Distribuir el presupuesto de viaje proporcionalmente a la longitud de cada tramo
+  const rawSpans: Array<{ from: number; to: number; zoomInEnd: boolean; zoomOutStart: boolean; stopAfter: number | null }> = [];
   let pos = 0;
   stops.forEach((stop, k) => {
-    segments.push({
-      kind: 'travel',
-      duration: travelDuration(stop.distance - pos),
+    rawSpans.push({
       from: pos,
       to: stop.distance,
       zoomInEnd: true,
       zoomOutStart: k > 0,
+      stopAfter: k,
     });
-    segments.push({ kind: 'photo', duration: PHOTO_CARD_SECONDS, stop: k });
     pos = stop.distance;
   });
-  segments.push({
-    kind: 'travel',
-    duration: Math.max(totalDistance - pos > 0.5 ? 0.8 : 0.3, (totalDistance - pos) * secondsPerMeter),
+  rawSpans.push({
     from: pos,
     to: totalDistance,
     zoomInEnd: false,
     zoomOutStart: stops.length > 0,
+    stopAfter: null,
+  });
+
+  const minSegDuration = 0.7;
+  const rawDurations = rawSpans.map((sp) => Math.max(minSegDuration, (sp.to - sp.from) * secondsPerMeter));
+  const rawSum = rawDurations.reduce((a, b) => a + b, 0);
+  const scale = rawSum > 0 ? travelBudget / rawSum : 1;
+
+  const segments: Segment[] = [{ kind: 'intro', duration: INTRO_SECONDS }];
+  rawSpans.forEach((sp, idx) => {
+    segments.push({
+      kind: 'travel',
+      duration: rawDurations[idx] * scale,
+      from: sp.from,
+      to: sp.to,
+      zoomInEnd: sp.zoomInEnd,
+      zoomOutStart: sp.zoomOutStart,
+    });
+    if (sp.stopAfter !== null) {
+      segments.push({ kind: 'photo', duration: PHOTO_CARD_SECONDS, stop: sp.stopAfter });
+    }
   });
   segments.push({ kind: 'outro', duration: OUTRO_SECONDS });
   return segments;
 }
 
-/** Rumbo de la ruta en d, mirando un tramo hacia atrás/adelante para evitar temblores. */
-function rawHeadingAt(coords: LngLat[], cum: number[], d: number, fallback: number): number {
-  const a = pointAtDistance(coords, cum, d - 20);
-  const b = pointAtDistance(coords, cum, d + 35);
-  return distanceLngLat(a, b) > 2 ? bearingLngLat(a, b) : fallback;
+/** Rumbo amplio para la cámara (evita giros bruscos). */
+function cameraHeadingAt(coords: LngLat[], cum: number[], d: number, fallback: number): number {
+  const a = pointAtDistance(coords, cum, d - 18);
+  const b = pointAtDistance(coords, cum, d + 32);
+  return distanceLngLat(a, b) > 1.5 ? bearingLngLat(a, b) : fallback;
+}
+
+/** Rumbo exacto del segmento local para orientar el avatar 3D (Persona + Perro). */
+function segmentBearingAt(coords: LngLat[], cum: number[], d: number, fallback: number): number {
+  const a = pointAtDistance(coords, cum, Math.max(0, d - 3));
+  const b = pointAtDistance(coords, cum, Math.min(cum[cum.length - 1], d + 6));
+  return distanceLngLat(a, b) > 0.3 ? bearingLngLat(a, b) : fallback;
 }
 
 /** Zoom que encuadra toda la ruta en el viewport (para el plano final). */
@@ -193,31 +206,38 @@ function overviewCamera(coords: LngLat[], viewport: { width: number; height: num
   const center: LngLat = [(minX + maxX) / 2, (minY + maxY) / 2];
   const widthM = distanceLngLat([minX, center[1]], [maxX, center[1]]);
   const heightM = distanceLngLat([center[0], minY], [center[0], maxY]);
-  const metersPerPx = Math.max(widthM / (viewport.width * 0.75), heightM / (viewport.height * 0.5), 0.05);
+  const metersPerPx = Math.max(widthM / (viewport.width * 0.72), heightM / (viewport.height * 0.48), 0.05);
   const zoom = Math.log2((40_075_016.686 * Math.cos((center[1] * Math.PI) / 180)) / (512 * metersPerPx));
-  return { center, zoom: clamp(zoom, 11, BASE_ZOOM - 0.4) };
+  return { center, zoom: clamp(zoom, 13.2, BASE_ZOOM - 0.5) };
 }
 
 export function buildChoreography(
   points: RoutePoint[],
   photos: WalkPhoto[],
   viewport: { width: number; height: number },
+  matchedCoords?: LngLat[] | null,
   fps: number = VIDEO_FPS,
 ): Choreography {
-  const coords = buildCoords(points, photos);
+  const coords =
+    matchedCoords && matchedCoords.length >= 2
+      ? matchedCoords
+      : fallbackCoordsFromPoints(points, photos);
+
   if (coords.length === 0) {
     throw new Error('Este paseo no tiene puntos GPS ni fotos para generar el video.');
   }
+
   const cum = cumulativeDistances(coords);
   const totalDistance = cum[cum.length - 1];
-  const stops = locateStops(coords, cum, points, photos);
+  const stops: PhotoStop[] = projectPhotosOntoRoute(coords, cum, photos);
   const segments = buildSegments(totalDistance, stops);
   const durationSeconds = segments.reduce((s, seg) => s + seg.duration, 0);
   const frameCount = Math.ceil(durationSeconds * fps);
   const overview = overviewCamera(coords, viewport);
 
   const frames: FrameSpec[] = [];
-  let heading = rawHeadingAt(coords, cum, 0, 0);
+  let heading = cameraHeadingAt(coords, cum, 0, 0);
+  let avatarBearing = segmentBearingAt(coords, cum, 0, heading);
   let segIdx = 0;
   let segStart = 0;
   let revealed = 0;
@@ -247,13 +267,13 @@ export function buildChoreography(
         break;
       }
       case 'travel': {
-        distance = lerp(seg.from, seg.to, trapezoid(st, seg.duration));
-        const approach = Math.min(1.0, seg.duration * 0.45);
+        distance = lerp(seg.from, seg.to, smoothTravelProgress(st, seg.duration));
+        const approach = Math.min(1.1, seg.duration * 0.4);
         const fIn = seg.zoomInEnd ? easeInOut(clamp((st - (seg.duration - approach)) / approach, 0, 1)) : 0;
         const fOut = seg.zoomOutStart ? easeInOut(clamp(1 - st / approach, 0, 1)) : 0;
-        const f = Math.max(fIn, fOut);
-        zoom = lerp(BASE_ZOOM, PHOTO_ZOOM, f);
-        pitch = lerp(BASE_PITCH, PHOTO_PITCH, f);
+        const factor = Math.max(fIn, fOut);
+        zoom = lerp(BASE_ZOOM, PHOTO_ZOOM, factor);
+        pitch = lerp(BASE_PITCH, PHOTO_PITCH, factor);
         break;
       }
       case 'photo': {
@@ -261,14 +281,13 @@ export function buildChoreography(
         distance = stop.distance;
         revealed = Math.max(revealed, seg.stop + 1);
         activePhoto = seg.stop;
-        // Leve "push-in" sobre el pin mientras se muestra la tarjeta.
-        zoom = PHOTO_ZOOM + 0.25 * Math.sin(Math.PI * (st / seg.duration));
+        zoom = PHOTO_ZOOM + 0.18 * Math.sin(Math.PI * (st / seg.duration));
         pitch = PHOTO_PITCH;
         break;
       }
       case 'outro': {
         distance = totalDistance;
-        const u = easeInOut(clamp(st / (seg.duration * 0.7), 0, 1));
+        const u = easeInOut(clamp(st / (seg.duration * 0.72), 0, 1));
         zoom = lerp(BASE_ZOOM, overview.zoom, u);
         pitch = lerp(BASE_PITCH, OUTRO_PITCH, u);
         const end = pointAtDistance(coords, cum, totalDistance);
@@ -278,19 +297,26 @@ export function buildChoreography(
     }
 
     const head = pointAtDistance(coords, cum, distance);
+    const targetAvatarBearing = segmentBearingAt(coords, cum, distance, avatarBearing);
+    avatarBearing = lerpAngle(avatarBearing, targetAvatarBearing, AVATAR_HEADING_SMOOTHING);
+
     if (seg.kind === 'outro') {
       if (st === 0 || frames[frames.length - 1]?.phase !== 'outro') endHeading = heading;
-      const u = easeInOut(clamp(st / (seg.duration * 0.7), 0, 1));
-      heading = lerpAngle(endHeading, 0, u); // termina mirando al norte
+      const u = easeInOut(clamp(st / (seg.duration * 0.72), 0, 1));
+      heading = lerpAngle(endHeading, 0, u);
     } else {
-      heading = lerpAngle(heading, rawHeadingAt(coords, cum, distance, heading), HEADING_SMOOTHING);
+      heading = lerpAngle(heading, cameraHeadingAt(coords, cum, distance, heading), CAMERA_HEADING_SMOOTHING);
     }
+
+    const stepPhase = seg.kind === 'travel' ? t * 9.5 : 0;
 
     frames.push({
       phase: seg.kind,
       phaseT: st,
       distance,
       head,
+      avatarBearing,
+      stepPhase,
       center: center ?? head,
       zoom,
       pitch,
@@ -311,6 +337,7 @@ export function cameraChanged(a: FrameSpec | null, b: FrameSpec): boolean {
     Math.abs(a.zoom - b.zoom) > 1e-4 ||
     Math.abs(a.pitch - b.pitch) > 1e-3 ||
     Math.abs(a.heading - b.heading) > 1e-3 ||
+    Math.abs(a.avatarBearing - b.avatarBearing) > 0.2 ||
     Math.abs(a.center[0] - b.center[0]) > 1e-9 ||
     Math.abs(a.center[1] - b.center[1]) > 1e-9 ||
     a.revealedPhotos !== b.revealedPhotos
