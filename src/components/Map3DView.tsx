@@ -35,8 +35,15 @@ export interface Map3DViewProps extends Omit<MapViewProps, 'surfaceView'> {
 /** Desplazamiento lateral (~1.1 m reales escalados al visor 3D) para que caminen a la par sin superponerse */
 export const COMPANION_LATERAL_OFFSET_METERS = 1.1;
 
-const HUMAN_MODEL_KEY = 'model-persona-final-v5';
-const DOG_MODEL_KEY = 'model-perro-final-v5';
+const HUMAN_ANIM_KEY_PREFIX = 'model-persona-anim-v6-f';
+const DOG_ANIM_KEY_PREFIX = 'model-perro-anim-v6-f';
+const TWO_PI = Math.PI * 2;
+
+function phaseToFrameIndex(phaseRad: number, frameCount: number): number {
+  if (frameCount <= 1) return 0;
+  const normalized = ((phaseRad / TWO_PI) % 1 + 1) % 1;
+  return Math.floor(normalized * frameCount) % frameCount;
+}
 
 let rnmbxCacheCleaned = false;
 
@@ -191,19 +198,36 @@ export const Map3DView = React.forwardRef<Mapbox.MapView, Map3DViewProps>(functi
 
   const modelsMap = useMemo<Record<string, number> | null>(() => {
     if (!humanPreset || !dogPreset || !cacheReady) return null;
-    return {
-      [HUMAN_MODEL_KEY]: humanPreset.modelAsset,
-      [DOG_MODEL_KEY]: dogPreset.modelAsset,
-    };
+    const map: Record<string, number> = {};
+    const humanFrames = humanPreset.animationFrames?.length
+      ? humanPreset.animationFrames
+      : [humanPreset.modelAsset];
+    const dogFrames = dogPreset.animationFrames?.length
+      ? dogPreset.animationFrames
+      : [dogPreset.modelAsset];
+
+    humanFrames.forEach((asset, idx) => {
+      map[`${HUMAN_ANIM_KEY_PREFIX}${idx}`] = asset;
+    });
+    dogFrames.forEach((asset, idx) => {
+      map[`${DOG_ANIM_KEY_PREFIX}${idx}`] = asset;
+    });
+    return map;
   }, [humanPreset, dogPreset, cacheReady]);
+
+  const humanFrameCount = humanPreset?.animationFrames?.length || 1;
+  const dogFrameCount = dogPreset?.animationFrames?.length || 1;
+  const humanModelId = `${HUMAN_ANIM_KEY_PREFIX}${phaseToFrameIndex(avatarState?.stepPhase ?? 0, humanFrameCount)}`;
+  // Chester trota ligeramente más ágil (1.25x) que la zancada humana
+  const dogModelId = `${DOG_ANIM_KEY_PREFIX}${phaseToFrameIndex((avatarState?.stepPhase ?? 0) * 1.25, dogFrameCount)}`;
 
   const companionGeometry = useMemo(
     () => (avatarState ? buildCompanionPositionsAndLeash3D(avatarState) : null),
     [avatarState],
   );
 
-  // Dos ShapeSource independientes porque RNMBXModelLayer en Android no implementa updateFilter;
-  // así garantizamos exactamente 1 sola persona 3D y 1 solo perro 3D de Blender.
+  // Dos ShapeSource independientes con modelId dinámico por frame de animación Blender
+  // para reproducir ArmatureAction (persona) y Trote_Cola_Loop (perro) sin parpadeo.
   const humanGlbShape = useMemo<FeatureCollection<Point>>(() => {
     if (!avatarState || !companionGeometry) {
       return { type: 'FeatureCollection', features: [] };
@@ -214,12 +238,12 @@ export const Map3DView = React.forwardRef<Mapbox.MapView, Map3DViewProps>(functi
         {
           type: 'Feature',
           id: 'avatar-single-human-node',
-          properties: {},
+          properties: { modelId: humanModelId },
           geometry: { type: 'Point', coordinates: companionGeometry.humanPosition },
         },
       ],
     };
-  }, [avatarState, companionGeometry]);
+  }, [avatarState, companionGeometry, humanModelId]);
 
   const dogGlbShape = useMemo<FeatureCollection<Point>>(() => {
     if (!avatarState || !companionGeometry) {
@@ -231,31 +255,42 @@ export const Map3DView = React.forwardRef<Mapbox.MapView, Map3DViewProps>(functi
         {
           type: 'Feature',
           id: 'avatar-single-dog-node',
-          properties: {},
+          properties: { modelId: dogModelId },
           geometry: { type: 'Point', coordinates: companionGeometry.dogPosition },
         },
       ],
     };
-  }, [avatarState, companionGeometry]);
+  }, [avatarState, companionGeometry, dogModelId]);
 
-  const humanRotation = useMemo<number[]>(() => {
-    if (!avatarState) return [0, 0, 0];
-    const sway = Math.sin(avatarState.stepPhase) * 2.2;
-    const yaw = (avatarState.bearing + (avatarState.human.rotationOffset ?? 0) + 360) % 360;
-    return [0, Math.round(sway * 10) / 10, Math.round(yaw)];
-  }, [avatarState]);
+  const humanYaw = avatarState
+    ? Math.round((avatarState.bearing + (avatarState.human.rotationOffset ?? 0) + 360) % 360)
+    : 0;
+  const dogYaw = avatarState
+    ? Math.round((avatarState.bearing + (avatarState.dog.rotationOffset ?? 0) + 360) % 360)
+    : 0;
 
-  const dogRotation = useMemo<number[]>(() => {
-    if (!avatarState) return [0, 0, 0];
-    const trotPitch = Math.sin(avatarState.stepPhase * 1.6) * 3.8;
-    const trotRoll = Math.cos(avatarState.stepPhase * 1.6) * 2.2;
-    const yaw = (avatarState.bearing + (avatarState.dog.rotationOffset ?? 0) + 360) % 360;
-    return [
-      Math.round(trotPitch * 10) / 10,
-      Math.round(trotRoll * 10) / 10,
-      Math.round(yaw),
-    ];
-  }, [avatarState]);
+  const humanRotation = useMemo<number[]>(() => [0, 0, humanYaw], [humanYaw]);
+  const dogRotation = useMemo<number[]>(() => [0, 0, dogYaw], [dogYaw]);
+
+  const humanLayerStyle = useMemo(
+    () => ({
+      modelId: ['get', 'modelId'] as const,
+      modelScale: humanPreset?.modelScale ?? [8.8, 8.8, 8.8],
+      modelRotation: humanRotation,
+      modelOpacity: 1,
+    }),
+    [humanPreset?.modelScale, humanRotation],
+  );
+
+  const dogLayerStyle = useMemo(
+    () => ({
+      modelId: ['get', 'modelId'] as const,
+      modelScale: dogPreset?.modelScale ?? [10.2, 10.2, 10.2],
+      modelRotation: dogRotation,
+      modelOpacity: 1,
+    }),
+    [dogPreset?.modelScale, dogRotation],
+  );
 
   return (
     <Mapbox.MapView ref={ref} {...props} styleURL={styleURL} surfaceView={!textureView}>
@@ -273,29 +308,19 @@ export const Map3DView = React.forwardRef<Mapbox.MapView, Map3DViewProps>(functi
         <>
           <Mapbox.Models models={modelsMap} />
 
-          {/* 1. Única Persona 3D (human_walker.glb) */}
+          {/* 1. Única Persona 3D animada (ArmatureAction de persona_final.blend) */}
           <Mapbox.ShapeSource id="avatar-human-glb-source" shape={humanGlbShape}>
             <Mapbox.ModelLayer
               id="avatar-human-glb-layer"
-              style={{
-                modelId: HUMAN_MODEL_KEY,
-                modelScale: avatarState.human.modelScale,
-                modelRotation: humanRotation,
-                modelOpacity: 1,
-              }}
+              style={humanLayerStyle as React.ComponentProps<typeof Mapbox.ModelLayer>['style']}
             />
           </Mapbox.ShapeSource>
 
-          {/* 2. Único Perro 3D de Blender (perro_final.glb orientado hacia adelante) */}
+          {/* 2. Único Perro 3D animado (Trote_Cola_Loop de perro_final.blend) */}
           <Mapbox.ShapeSource id="avatar-dog-glb-source" shape={dogGlbShape}>
             <Mapbox.ModelLayer
               id="avatar-dog-glb-layer"
-              style={{
-                modelId: DOG_MODEL_KEY,
-                modelScale: avatarState.dog.modelScale,
-                modelRotation: dogRotation,
-                modelOpacity: 1,
-              }}
+              style={dogLayerStyle as React.ComponentProps<typeof Mapbox.ModelLayer>['style']}
             />
           </Mapbox.ShapeSource>
 

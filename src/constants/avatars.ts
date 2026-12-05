@@ -17,6 +17,8 @@ export interface HumanAvatarPreset {
   shoeColor?: string;
   assetRelativePath: string;
   modelAsset: number;
+  /** Secuencia de poses horneadas desde persona_final.blend (ArmatureAction) para reproducción real en Mapbox 3D */
+  animationFrames: number[];
   modelScale: [number, number, number];
   /** Ajuste angular (grados en eje Z) para alinear el frente del modelo (+Y) con el bearing */
   rotationOffset: number;
@@ -34,10 +36,44 @@ export interface DogAvatarPreset {
   bodyHeightRatio: number;
   assetRelativePath: string;
   modelAsset: number;
+  /** Secuencia de poses horneadas desde perro_final.blend (Trote_Cola_Loop) para reproducción real en Mapbox 3D */
+  animationFrames: number[];
   modelScale: [number, number, number];
   /** Ajuste angular (grados en eje Z) para alinear el frente del modelo (+Y) con el bearing */
   rotationOffset: number;
 }
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+export const HUMAN_ANIM_FRAMES: number[] = [
+  require('../../assets/models/humans/frames/persona_f00.glb'),
+  require('../../assets/models/humans/frames/persona_f01.glb'),
+  require('../../assets/models/humans/frames/persona_f02.glb'),
+  require('../../assets/models/humans/frames/persona_f03.glb'),
+  require('../../assets/models/humans/frames/persona_f04.glb'),
+  require('../../assets/models/humans/frames/persona_f05.glb'),
+  require('../../assets/models/humans/frames/persona_f06.glb'),
+  require('../../assets/models/humans/frames/persona_f07.glb'),
+  require('../../assets/models/humans/frames/persona_f08.glb'),
+  require('../../assets/models/humans/frames/persona_f09.glb'),
+  require('../../assets/models/humans/frames/persona_f10.glb'),
+  require('../../assets/models/humans/frames/persona_f11.glb'),
+];
+
+export const DOG_ANIM_FRAMES: number[] = [
+  require('../../assets/models/dogs/frames/perro_f00.glb'),
+  require('../../assets/models/dogs/frames/perro_f01.glb'),
+  require('../../assets/models/dogs/frames/perro_f02.glb'),
+  require('../../assets/models/dogs/frames/perro_f03.glb'),
+  require('../../assets/models/dogs/frames/perro_f04.glb'),
+  require('../../assets/models/dogs/frames/perro_f05.glb'),
+  require('../../assets/models/dogs/frames/perro_f06.glb'),
+  require('../../assets/models/dogs/frames/perro_f07.glb'),
+  require('../../assets/models/dogs/frames/perro_f08.glb'),
+  require('../../assets/models/dogs/frames/perro_f09.glb'),
+  require('../../assets/models/dogs/frames/perro_f10.glb'),
+  require('../../assets/models/dogs/frames/perro_f11.glb'),
+];
+/* eslint-enable @typescript-eslint/no-require-imports */
 
 export interface SelectedAvatars {
   humanId: string;
@@ -58,6 +94,7 @@ export const HUMAN_AVATARS: HumanAvatarPreset[] = [
     assetRelativePath: 'models/humans/persona_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/humans/persona_final.glb'),
+    animationFrames: HUMAN_ANIM_FRAMES,
     modelScale: [8.8, 8.8, 8.8],
     rotationOffset: 0,
   },
@@ -74,6 +111,7 @@ export const HUMAN_AVATARS: HumanAvatarPreset[] = [
     assetRelativePath: 'models/humans/persona_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/humans/persona_final.glb'),
+    animationFrames: HUMAN_ANIM_FRAMES,
     modelScale: [8.8, 8.8, 8.8],
     rotationOffset: 0,
   },
@@ -90,6 +128,7 @@ export const HUMAN_AVATARS: HumanAvatarPreset[] = [
     assetRelativePath: 'models/humans/persona_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/humans/persona_final.glb'),
+    animationFrames: HUMAN_ANIM_FRAMES,
     modelScale: [8.8, 8.8, 8.8],
     rotationOffset: 0,
   },
@@ -106,6 +145,7 @@ export const HUMAN_AVATARS: HumanAvatarPreset[] = [
     assetRelativePath: 'models/humans/persona_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/humans/persona_final.glb'),
+    animationFrames: HUMAN_ANIM_FRAMES,
     modelScale: [8.8, 8.8, 8.8],
     rotationOffset: 0,
   },
@@ -122,6 +162,7 @@ export const HUMAN_AVATARS: HumanAvatarPreset[] = [
     assetRelativePath: 'models/humans/persona_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/humans/persona_final.glb'),
+    animationFrames: HUMAN_ANIM_FRAMES,
     modelScale: [8.8, 8.8, 8.8],
     rotationOffset: 0,
   },
@@ -141,6 +182,7 @@ export const DOG_AVATARS: DogAvatarPreset[] = [
     assetRelativePath: 'models/dogs/perro_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/dogs/perro_final.glb'),
+    animationFrames: DOG_ANIM_FRAMES,
     modelScale: [10.2, 10.2, 10.2],
     rotationOffset: 0,
   },
@@ -157,6 +199,7 @@ export const DOG_AVATARS: DogAvatarPreset[] = [
     assetRelativePath: 'models/dogs/perro_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/dogs/perro_final.glb'),
+    animationFrames: DOG_ANIM_FRAMES,
     modelScale: [10.2, 10.2, 10.2],
     rotationOffset: 0,
   },
@@ -173,6 +216,7 @@ export const DOG_AVATARS: DogAvatarPreset[] = [
     assetRelativePath: 'models/dogs/perro_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/dogs/perro_final.glb'),
+    animationFrames: DOG_ANIM_FRAMES,
     modelScale: [10.2, 10.2, 10.2],
     rotationOffset: 0,
   },
@@ -189,6 +233,7 @@ export const DOG_AVATARS: DogAvatarPreset[] = [
     assetRelativePath: 'models/dogs/perro_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/dogs/perro_final.glb'),
+    animationFrames: DOG_ANIM_FRAMES,
     modelScale: [10.2, 10.2, 10.2],
     rotationOffset: 0,
   },

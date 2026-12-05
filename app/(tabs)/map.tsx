@@ -101,6 +101,7 @@ export default function Mapa3DScreen() {
   const [selectedFriendId, setSelectedFriendId] = useState<string | null>(null);
   const [wavedByDog, setWavedByDog] = useState<Record<string, boolean>>({});
   const [profileModalVisible, setProfileModalVisible] = useState(false);
+  const [animPhase, setAnimPhase] = useState(0);
 
   const loadState = useCallback(async () => {
     await seedTestCommunityIfEmpty();
@@ -133,6 +134,10 @@ export default function Mapa3DScreen() {
   useFocusEffect(
     useCallback(() => {
       loadState().catch(() => undefined);
+      const timer = setInterval(() => {
+        setAnimPhase((p) => (p + (Math.PI * 2) / 12) % (Math.PI * 20));
+      }, 85);
+      return () => clearInterval(timer);
     }, [loadState]),
   );
 
@@ -278,11 +283,11 @@ export default function Mapa3DScreen() {
     return {
       position: userCoord,
       bearing: cameraHeading,
-      stepPhase: 0.6,
+      stepPhase: animPhase,
       human: getHumanAvatar(avatars.humanId),
       dog: getDogAvatar(avatars.dogId),
     };
-  }, [activeUser?.share_live_location, userCoord, cameraHeading, avatars]);
+  }, [activeUser?.share_live_location, userCoord, cameraHeading, animPhase, avatars]);
 
   const handleSelectDog = (dog: FriendPinItem) => {
     setSelectedFriendId(dog.id);

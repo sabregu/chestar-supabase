@@ -99,6 +99,7 @@ export default function LiveWalkScreen() {
   );
   const [selectedAvatars, setSelectedAvatars] = useState<SelectedAvatars>(DEFAULT_AVATARS);
   const [now, setNow] = useState(Date.now());
+  const [animPhase, setAnimPhase] = useState(0);
   const [prompt, setPrompt] = useState<PhotoPromptState | null>(null);
   const [autoPhotosOn, setAutoPhotosOn] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -152,6 +153,10 @@ export default function LiveWalkScreen() {
     useCallback(() => {
       refresh().catch(() => undefined);
       ensureTrackingForActiveWalk().catch(() => undefined);
+      const timer = setInterval(() => {
+        setAnimPhase((p) => (p + (Math.PI * 2) / 12) % (Math.PI * 20));
+      }, 85);
+      return () => clearInterval(timer);
     }, [refresh]),
   );
 
@@ -322,11 +327,11 @@ export default function LiveWalkScreen() {
     () => ({
       position: avatarCoord,
       bearing: 32,
-      stepPhase: walkState === 'paused' ? 0.3 : (duration_seconds % 10) * 0.62,
+      stepPhase: walkState === 'paused' ? 0 : animPhase,
       human: getHumanAvatar(selectedAvatars.humanId),
       dog: getDogAvatar(selectedAvatars.dogId),
     }),
-    [avatarCoord, walkState, duration_seconds, selectedAvatars],
+    [avatarCoord, walkState, animPhase, selectedAvatars],
   );
 
   const routeLineGeoJson: Feature<LineString> = useMemo(

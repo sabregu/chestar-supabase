@@ -294,7 +294,15 @@ export function buildChoreography(
       heading = lerpAngle(heading, cameraHeadingAt(coords, cum, distance, heading), CAMERA_HEADING_SMOOTHING);
     }
 
-    const stepPhase = seg.kind === 'travel' ? t * 9.5 : seg.kind === 'outro' ? t * 4.5 : 0;
+    // Fase continua en radianes (2*PI = 1 ciclo completo de ArmatureAction / Trote_Cola_Loop)
+    const stepPhase =
+      seg.kind === 'travel'
+        ? t * Math.PI * 2 * 1.15
+        : seg.kind === 'outro'
+          ? t * Math.PI * 2 * 0.85
+          : seg.kind === 'intro'
+            ? t * Math.PI * 2 * 0.75
+            : t * Math.PI * 2 * 0.45;
 
     frames.push({
       phase: seg.kind,
@@ -324,6 +332,7 @@ export function cameraChanged(a: FrameSpec | null, b: FrameSpec): boolean {
     Math.abs(a.pitch - b.pitch) > 1e-3 ||
     Math.abs(a.heading - b.heading) > 1e-3 ||
     Math.abs(a.avatarBearing - b.avatarBearing) > 0.2 ||
+    Math.abs(a.stepPhase - b.stepPhase) > 0.15 ||
     Math.abs(a.center[0] - b.center[0]) > 1e-9 ||
     Math.abs(a.center[1] - b.center[1]) > 1e-9 ||
     a.revealedPhotos !== b.revealedPhotos
