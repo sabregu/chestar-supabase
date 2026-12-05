@@ -16,6 +16,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Map3DView, type AvatarRenderState } from '@/components/Map3DView';
+import { CHESTAR_LOGO } from '@/components/PawPalsHeader';
 import {
   DEFAULT_AVATARS,
   getDogAvatar,
@@ -389,19 +390,35 @@ export default function LiveWalkScreen() {
           { backgroundColor: colors.background, borderBottomColor: colors.border },
         ]}
       >
-        <Pressable
-          accessibilityLabel="Volver"
-          onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))}
-          style={[styles.iconCircle, { backgroundColor: colors.surface, borderColor: colors.border }]}
-        >
-          <MaterialCommunityIcons name="arrow-left" size={20} color={colors.text} />
-        </Pressable>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+          <Pressable
+            accessibilityLabel="Volver"
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))}
+            style={[styles.iconCircle, { backgroundColor: colors.surface, borderColor: colors.border }]}
+          >
+            <MaterialCommunityIcons name="arrow-left" size={20} color={colors.text} />
+          </Pressable>
 
-        <View style={{ flex: 1, alignItems: 'center' }}>
-          <Text style={[styles.appTitle, { color: colors.text }]}>Paseo en Vivo</Text>
-          <Text style={[styles.appSubtitle, { color: colors.textMuted }]}>
-            {dogName} ({dogBreed}) · Telemetría 3D
-          </Text>
+          <View
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 10,
+              overflow: 'hidden',
+              backgroundColor: '#F6C344',
+              borderWidth: 1,
+              borderColor: colors.primary + '55',
+            }}
+          >
+            <Image source={CHESTAR_LOGO} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
+          </View>
+
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.appTitle, { color: colors.text }]}>Chestar</Text>
+            <Text numberOfLines={1} style={[styles.appSubtitle, { color: colors.textMuted }]}>
+              {dogName} ({dogBreed}) · Paseo en Vivo
+            </Text>
+          </View>
         </View>
 
         <Pressable
@@ -503,7 +520,7 @@ export default function LiveWalkScreen() {
                   {activeUser?.name ?? 'Sebastián'} & {dogName}
                 </Text>
                 <Text style={[styles.hudDogMood, { color: colors.textMuted }]}>
-                  Avatar 3D human_walker.glb + Chester a la par (~1.1 m)
+                  Avatar 3D animado persona_final.glb + Chester a la par (~1.1 m)
                 </Text>
               </View>
             </View>

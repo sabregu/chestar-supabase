@@ -274,7 +274,7 @@ export default function AjustesScreen() {
     setConfirmLogout(false);
     Alert.alert(
       'Sesión local activa',
-      `PawPals funciona 100% offline-first en tu dispositivo para ${activeUser?.name ?? 'Sebastián'} & ${activeUser?.dog_name ?? 'Chester'}. Podés alternar entre las 4 cuentas de prueba arriba.`,
+      `Chestar funciona 100% offline-first en tu dispositivo para ${activeUser?.name ?? 'Sebastián'} & ${activeUser?.dog_name ?? 'Chester'}. Podés alternar entre las 4 cuentas de prueba arriba.`,
     );
   };
 
@@ -296,8 +296,7 @@ export default function AjustesScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
       <PawPalsHeader
-        title="Ajustes"
-        subtitle="PawPals Buenos Aires"
+        title="Chestar"
         avatarUri={activeUser?.dog_photo_uri || undefined}
         onSearchPress={() => router.push('/(tabs)/map')}
       />
@@ -1140,7 +1139,7 @@ export default function AjustesScreen() {
           </Pressable>
 
           <Text style={[styles.versionTitle, { color: colors.textMuted }]}>
-            PawPals v2.5.0 Nocturne Canine M3
+            Chestar v2.6.0 Nocturne Canine M3
           </Text>
           <Text style={[styles.versionSub, { color: colors.textMuted }]}>
             Hecho con ❤️ para perros de Buenos Aires

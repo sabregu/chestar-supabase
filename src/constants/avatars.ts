@@ -1,6 +1,6 @@
 /**
- * Catálogo de presets de avatares 3D (1 Persona 3D + 1 Perro 3D de Blender con correa).
- * Conecta human_walker.glb y perro_final.glb (de ~/Blender/perro_final.blend) con Map3DView y RecapStage.
+ * Catálogo de presets de avatares 3D animados (1 Persona 3D + 1 Perro 3D de Blender con correa).
+ * Conecta persona_final.glb y perro_final.glb (normalizados desde ~/Blender/*.blend) con Map3DView y RecapStage.
  */
 import * as FileSystem from 'expo-file-system/legacy';
 import { Image } from 'react-native';
@@ -18,6 +18,8 @@ export interface HumanAvatarPreset {
   assetRelativePath: string;
   modelAsset: number;
   modelScale: [number, number, number];
+  /** Ajuste angular (grados en eje Z) para alinear el frente del modelo (+Y) con el bearing */
+  rotationOffset: number;
 }
 
 export interface DogAvatarPreset {
@@ -33,6 +35,8 @@ export interface DogAvatarPreset {
   assetRelativePath: string;
   modelAsset: number;
   modelScale: [number, number, number];
+  /** Ajuste angular (grados en eje Z) para alinear el frente del modelo (+Y) con el bearing */
+  rotationOffset: number;
 }
 
 export interface SelectedAvatars {
@@ -51,10 +55,11 @@ export const HUMAN_AVATARS: HumanAvatarPreset[] = [
     skinColor: '#E6C596',
     hairColor: '#1E1E24',
     shoeColor: '#23252A',
-    assetRelativePath: 'models/humans/human_walker.glb',
+    assetRelativePath: 'models/humans/persona_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    modelAsset: require('../../assets/models/humans/human_walker.glb'),
+    modelAsset: require('../../assets/models/humans/persona_final.glb'),
     modelScale: [8.8, 8.8, 8.8],
+    rotationOffset: 0,
   },
   {
     id: 'human-runner',
@@ -66,10 +71,11 @@ export const HUMAN_AVATARS: HumanAvatarPreset[] = [
     skinColor: '#E6C596',
     hairColor: '#1E1E24',
     shoeColor: '#23252A',
-    assetRelativePath: 'models/humans/human_walker.glb',
+    assetRelativePath: 'models/humans/persona_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    modelAsset: require('../../assets/models/humans/human_walker.glb'),
+    modelAsset: require('../../assets/models/humans/persona_final.glb'),
     modelScale: [8.8, 8.8, 8.8],
+    rotationOffset: 0,
   },
   {
     id: 'human-casual',
@@ -81,10 +87,11 @@ export const HUMAN_AVATARS: HumanAvatarPreset[] = [
     skinColor: '#E6C596',
     hairColor: '#1E1E24',
     shoeColor: '#23252A',
-    assetRelativePath: 'models/humans/human_walker.glb',
+    assetRelativePath: 'models/humans/persona_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    modelAsset: require('../../assets/models/humans/human_walker.glb'),
+    modelAsset: require('../../assets/models/humans/persona_final.glb'),
     modelScale: [8.8, 8.8, 8.8],
+    rotationOffset: 0,
   },
   {
     id: 'human-hoodie',
@@ -96,10 +103,11 @@ export const HUMAN_AVATARS: HumanAvatarPreset[] = [
     skinColor: '#E6C596',
     hairColor: '#1E1E24',
     shoeColor: '#23252A',
-    assetRelativePath: 'models/humans/human_walker.glb',
+    assetRelativePath: 'models/humans/persona_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    modelAsset: require('../../assets/models/humans/human_walker.glb'),
+    modelAsset: require('../../assets/models/humans/persona_final.glb'),
     modelScale: [8.8, 8.8, 8.8],
+    rotationOffset: 0,
   },
   {
     id: 'human-explorer',
@@ -111,10 +119,11 @@ export const HUMAN_AVATARS: HumanAvatarPreset[] = [
     skinColor: '#E6C596',
     hairColor: '#1E1E24',
     shoeColor: '#23252A',
-    assetRelativePath: 'models/humans/human_walker.glb',
+    assetRelativePath: 'models/humans/persona_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    modelAsset: require('../../assets/models/humans/human_walker.glb'),
+    modelAsset: require('../../assets/models/humans/persona_final.glb'),
     modelScale: [8.8, 8.8, 8.8],
+    rotationOffset: 0,
   },
 ];
 
@@ -132,7 +141,8 @@ export const DOG_AVATARS: DogAvatarPreset[] = [
     assetRelativePath: 'models/dogs/perro_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/dogs/perro_final.glb'),
-    modelScale: [9.4, 9.4, 9.4],
+    modelScale: [10.2, 10.2, 10.2],
+    rotationOffset: 0,
   },
   {
     id: 'dog-bulldog',
@@ -147,7 +157,8 @@ export const DOG_AVATARS: DogAvatarPreset[] = [
     assetRelativePath: 'models/dogs/perro_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/dogs/perro_final.glb'),
-    modelScale: [9.4, 9.4, 9.4],
+    modelScale: [10.2, 10.2, 10.2],
+    rotationOffset: 0,
   },
   {
     id: 'dog-husky',
@@ -162,7 +173,8 @@ export const DOG_AVATARS: DogAvatarPreset[] = [
     assetRelativePath: 'models/dogs/perro_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/dogs/perro_final.glb'),
-    modelScale: [9.4, 9.4, 9.4],
+    modelScale: [10.2, 10.2, 10.2],
+    rotationOffset: 0,
   },
   {
     id: 'dog-dachshund',
@@ -177,7 +189,8 @@ export const DOG_AVATARS: DogAvatarPreset[] = [
     assetRelativePath: 'models/dogs/perro_final.glb',
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     modelAsset: require('../../assets/models/dogs/perro_final.glb'),
-    modelScale: [9.4, 9.4, 9.4],
+    modelScale: [10.2, 10.2, 10.2],
+    rotationOffset: 0,
   },
 ];
 
@@ -199,11 +212,11 @@ const resolvedGlbCache = new Map<string, string>();
 export async function resolveAvatarGlbUri(
   preset: HumanAvatarPreset | DogAvatarPreset,
 ): Promise<string> {
-  const cacheKey = `v3:${preset.id}:${preset.assetRelativePath}`;
+  const cacheKey = `v5:${preset.id}:${preset.assetRelativePath}`;
   const cached = resolvedGlbCache.get(cacheKey);
   if (cached) return cached;
 
-  const modelsDir = `${FileSystem.documentDirectory}models_v3/`;
+  const modelsDir = `${FileSystem.documentDirectory}models_v5/`;
   await FileSystem.makeDirectoryAsync(modelsDir, { intermediates: true }).catch(() => undefined);
   const fileName = preset.assetRelativePath.replace(/\//g, '_');
   const destUri = `${modelsDir}${fileName}`;

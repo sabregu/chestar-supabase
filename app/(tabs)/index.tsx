@@ -177,7 +177,7 @@ export default function InicioScreen() {
     const dogName = activeUser?.dog_name ?? 'Chester';
     const ownerName = activeUser?.name ?? 'Sebastián';
     Alert.alert(
-      'Tu Historia en PawPals',
+      'Tu Historia en Chestar',
       `¿Qué querés sumar a tu historia de hoy con ${dogName}?`,
       [
         {
@@ -276,7 +276,7 @@ export default function InicioScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
       <PawPalsHeader
-        title="PawPals"
+        title="Chestar"
         avatarUri={activeUser?.dog_photo_uri || undefined}
         onSearchPress={() => setFriendsModalOpen(true)}
         onFilterPress={() =>
@@ -296,57 +296,148 @@ export default function InicioScreen() {
       />
 
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        {/* Saludo contextual + Avatar del perro activo */}
+        {/* Saludo principal limpio (sin subtítulo de paseo ni botón lateral al perfil) */}
         <View style={styles.greetingRow}>
-          <View style={{ flex: 1 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Text style={[styles.greetingTitle, { color: colors.text }]}>
-                ¡Hola, {firstName}! 👋
+          <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Text style={[styles.greetingTitle, { color: colors.text }]}>
+              ¡Hola, {firstName}! 👋
+            </Text>
+            <Pressable
+              onPress={() => setFriendsModalOpen(true)}
+              style={[
+                styles.packPillBtn,
+                {
+                  backgroundColor: colors.primarySoft,
+                  borderColor: colors.primary + '44',
+                },
+              ]}
+            >
+              <MaterialCommunityIcons name="account-group" size={13} color={colors.primary} />
+              <Text style={[styles.packPillText, { color: colors.accentLight }]}>
+                {acceptedFriends.length} amigos
               </Text>
-              <Pressable
-                onPress={() => setFriendsModalOpen(true)}
-                style={[
-                  styles.packPillBtn,
-                  {
-                    backgroundColor: colors.primarySoft,
-                    borderColor: colors.primary + '44',
-                  },
-                ]}
-              >
-                <MaterialCommunityIcons name="account-group" size={13} color={colors.primary} />
-                <Text style={[styles.packPillText, { color: colors.accentLight }]}>
-                  {acceptedFriends.length} amigos
-                </Text>
-                {incomingRequests.length > 0 && (
-                  <View style={[styles.reqCountDot, { backgroundColor: colors.primary }]}>
-                    <Text style={styles.reqCountDotText}>{incomingRequests.length}</Text>
-                  </View>
-                )}
-              </Pressable>
-            </View>
-            <Text style={[styles.greetingSub, { color: colors.textMuted }]}>
-              {dogName} ({activeUser?.dog_breed ?? 'Golden Retriever'}) está listo para su paseo
+              {incomingRequests.length > 0 && (
+                <View style={[styles.reqCountDot, { backgroundColor: colors.primary }]}>
+                  <Text style={styles.reqCountDotText}>{incomingRequests.length}</Text>
+                </View>
+              )}
+            </Pressable>
+          </View>
+        </View>
+
+        {/* Historias (Tu historia + historias activas de amigos aceptados) */}
+        <View style={styles.sectionHeader}>
+          <View style={styles.sectionTitleRow}>
+            <MaterialCommunityIcons name="access-point" size={18} color={colors.accentLight} />
+            <Text style={[styles.sectionTitle, { color: colors.text }]}>
+              Historias de la Manada
             </Text>
           </View>
-          <Pressable
-            onPress={() => router.push('/(tabs)/profile')}
-            style={[styles.dogAvatarWrap, { borderColor: colors.primary }]}
-          >
-            <Image
-              source={getCommunityDogImage(
-                activeUser?.id ?? 'user_seba',
-                activeUser?.dog_photo_uri,
-              )}
-              style={styles.dogAvatarImg}
-            />
-            <View
-              style={[
-                styles.dogAvatarStatus,
-                { backgroundColor: colors.primary, borderColor: colors.background },
-              ]}
-            />
+          <Pressable onPress={() => setFriendsModalOpen(true)}>
+            <Text style={[styles.sectionMeta, { color: colors.accentLight }]}>
+              {acceptedFriends.length} activos · Gestionar
+            </Text>
           </Pressable>
         </View>
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={[styles.storiesRow, { marginBottom: 18 }]}
+        >
+          {/* Botón "+ Tu historia" */}
+          <Pressable onPress={handleMyStoryPress} style={styles.storyItem}>
+            <View
+              style={[
+                styles.storyRing,
+                {
+                  borderColor: myStoryUri ? colors.primary : colors.border,
+                  backgroundColor: colors.surfaceHigh,
+                },
+              ]}
+            >
+              <Image
+                source={
+                  myStoryUri
+                    ? { uri: myStoryUri }
+                    : getCommunityDogImage(
+                        activeUser?.id ?? 'user_seba',
+                        activeUser?.dog_photo_uri,
+                      )
+                }
+                style={styles.storyImg}
+              />
+              <View
+                style={[
+                  styles.storyBadge,
+                  { backgroundColor: colors.primary, borderColor: colors.background },
+                ]}
+              >
+                <MaterialCommunityIcons name="plus" size={11} color="#FFFFFF" />
+              </View>
+            </View>
+            <Text numberOfLines={1} style={[styles.storyName, { color: colors.text }]}>
+              Tu historia
+            </Text>
+            <Text numberOfLines={1} style={[styles.storySub, { color: colors.accentLight }]}>
+              {myStoryUri ? 'Activa' : '+ Subir'}
+            </Text>
+          </Pressable>
+
+          {stories
+            .filter((st) => st.user_id !== activeUser?.id)
+            .map((st) => {
+              const imgSource = getCommunityDogImage(st.user_id);
+              return (
+                <Pressable
+                  key={st.id}
+                  onPress={() => {
+                    setStoryWaved(false);
+                    setActiveStory({
+                      id: st.id,
+                      dogName: st.dog_name,
+                      ownerName: st.user_name,
+                      location: st.location_label,
+                      caption: st.caption,
+                      imageSource: imgSource,
+                    });
+                  }}
+                  style={styles.storyItem}
+                >
+                  <View
+                    style={[
+                      styles.storyRing,
+                      {
+                        borderColor: colors.primary,
+                        backgroundColor: colors.surfaceHigh,
+                      },
+                    ]}
+                  >
+                    <Image source={imgSource} style={styles.storyImg} />
+                    <View
+                      style={[
+                        styles.storyBadge,
+                        {
+                          borderColor: colors.background,
+                          backgroundColor:
+                            st.badge_type === 'live' ? colors.success : colors.primary,
+                        },
+                      ]}
+                    />
+                  </View>
+                  <Text numberOfLines={1} style={[styles.storyName, { color: colors.text }]}>
+                    {st.dog_name}
+                  </Text>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.storySub, { color: colors.accentLight }]}
+                  >
+                    {st.status_label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+        </ScrollView>
 
         {/* Solicitudes de amistad pendientes (ej. Camila Gómez & Kira -> Sebastián & Chester) */}
         {incomingRequests.map((req) => (

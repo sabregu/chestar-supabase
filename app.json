@@ -1,15 +1,20 @@
 {
   "expo": {
-    "name": "Paseo Recap",
-    "slug": "paseo-recap",
+    "name": "Chestar",
+    "slug": "chestar",
     "scheme": "paseorecap",
     "version": "1.0.0",
     "orientation": "portrait",
+    "icon": "./assets/chestar-logo.png",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
     "platforms": ["android"],
     "android": {
       "package": "com.sabregu.paseorecap",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/chestar-logo.png",
+        "backgroundColor": "#F6C344"
+      },
       "edgeToEdgeEnabled": true,
       "permissions": [
         "android.permission.ACCESS_FINE_LOCATION",
@@ -30,8 +35,8 @@
       [
         "expo-location",
         {
-          "locationAlwaysAndWhenInUsePermission": "Paseo Recap usa tu ubicación en segundo plano para dibujar el recorrido del paseo con tu perro.",
-          "locationWhenInUsePermission": "Paseo Recap usa tu ubicación para dibujar el recorrido del paseo.",
+          "locationAlwaysAndWhenInUsePermission": "Chestar usa tu ubicación en segundo plano para dibujar el recorrido del paseo con tu perro.",
+          "locationWhenInUsePermission": "Chestar usa tu ubicación para dibujar el recorrido del paseo.",
           "isAndroidBackgroundLocationEnabled": true,
           "isAndroidForegroundServiceEnabled": true
         }
@@ -39,7 +44,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Paseo Recap necesita la cámara para fotografiar los momentos del paseo.",
+          "cameraPermission": "Chestar necesita la cámara para fotografiar los momentos del paseo.",
           "recordAudioAndroid": false
         }
       ],

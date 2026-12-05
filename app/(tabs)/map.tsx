@@ -344,7 +344,7 @@ export default function Mapa3DScreen() {
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
       {!isFullscreen && (
         <PawPalsHeader
-          title="Mapa 3D"
+          title="Chestar"
           avatarUri={activeUser?.dog_photo_uri || undefined}
           onSearchPress={handleSearchSubmit}
         />

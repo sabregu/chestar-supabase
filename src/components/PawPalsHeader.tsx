@@ -6,8 +6,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAppTheme } from '@/theme/ThemeContext';
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+export const CHESTAR_LOGO = require('../../assets/chestar-logo.png');
+
 interface PawPalsHeaderProps {
-  title: string;
+  title?: string;
   subtitle?: string;
   avatarUri?: string;
   onSearchPress?: () => void;
@@ -18,7 +21,7 @@ interface PawPalsHeaderProps {
 }
 
 export function PawPalsHeader({
-  title,
+  title = 'Chestar',
   subtitle,
   avatarUri,
   onSearchPress,
@@ -47,12 +50,12 @@ export function PawPalsHeader({
             style={[
               styles.logoBadge,
               {
-                backgroundColor: colors.primaryContainer,
-                borderColor: colors.primary,
+                backgroundColor: '#F6C344',
+                borderColor: colors.primary + '55',
               },
             ]}
           >
-            <MaterialCommunityIcons name="paw" size={20} color={colors.primary} />
+            <Image source={CHESTAR_LOGO} style={styles.logoImage} resizeMode="cover" />
           </View>
           <View>
             <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
@@ -160,10 +163,15 @@ const styles = StyleSheet.create({
   logoBadge: {
     width: 40,
     height: 40,
-    borderRadius: 20,
+    borderRadius: 12,
     borderWidth: 1,
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  logoImage: {
+    width: '100%',
+    height: '100%',
   },
   title: {
     fontSize: 22,

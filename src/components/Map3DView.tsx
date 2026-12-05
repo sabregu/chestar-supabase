@@ -35,8 +35,8 @@ export interface Map3DViewProps extends Omit<MapViewProps, 'surfaceView'> {
 /** Desplazamiento lateral (~1.1 m reales escalados al visor 3D) para que caminen a la par sin superponerse */
 export const COMPANION_LATERAL_OFFSET_METERS = 1.1;
 
-const HUMAN_MODEL_KEY = 'model-human-walker-v4';
-const DOG_MODEL_KEY = 'model-perro-final-v4';
+const HUMAN_MODEL_KEY = 'model-persona-final-v5';
+const DOG_MODEL_KEY = 'model-perro-final-v5';
 
 let rnmbxCacheCleaned = false;
 
@@ -108,12 +108,12 @@ function buildCompanionPositionsAndLeash3D(state: AvatarRenderState): {
     (bearing + 90) % 360,
   );
 
-  // Coordenada exacta del cuello/collar delantero de perro_final.glb (altura visual ~4.75 m con scale 9.4)
+  // Coordenada exacta del cuello/collar delantero de perro_final.glb (altura visual ~4.6 m con scale 10.2)
   const collarCoord = offsetLngLat(dogPos, 0.32 * S, bearing);
 
   const leashColor = dog.collarColor || '#E11D48';
   const handHeightM = 7.15;
-  const collarHeightM = 4.75;
+  const collarHeightM = 4.6;
 
   const segments: Array<Feature<Polygon, ExtrudedLeashSegmentProps>> = [];
 
@@ -241,17 +241,19 @@ export const Map3DView = React.forwardRef<Mapbox.MapView, Map3DViewProps>(functi
   const humanRotation = useMemo<number[]>(() => {
     if (!avatarState) return [0, 0, 0];
     const sway = Math.sin(avatarState.stepPhase) * 2.2;
-    return [0, Math.round(sway * 10) / 10, Math.round(avatarState.bearing)];
+    const yaw = (avatarState.bearing + (avatarState.human.rotationOffset ?? 0) + 360) % 360;
+    return [0, Math.round(sway * 10) / 10, Math.round(yaw)];
   }, [avatarState]);
 
   const dogRotation = useMemo<number[]>(() => {
     if (!avatarState) return [0, 0, 0];
     const trotPitch = Math.sin(avatarState.stepPhase * 1.6) * 3.8;
     const trotRoll = Math.cos(avatarState.stepPhase * 1.6) * 2.2;
+    const yaw = (avatarState.bearing + (avatarState.dog.rotationOffset ?? 0) + 360) % 360;
     return [
       Math.round(trotPitch * 10) / 10,
       Math.round(trotRoll * 10) / 10,
-      Math.round(avatarState.bearing),
+      Math.round(yaw),
     ];
   }, [avatarState]);
 

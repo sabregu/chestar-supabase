@@ -253,7 +253,7 @@ export default function PerfilScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
       <PawPalsHeader
-        title="Perfil"
+        title="Chestar"
         avatarUri={activeUser?.dog_photo_uri || undefined}
         onSearchPress={() => router.push('/(tabs)/map')}
       />
@@ -778,7 +778,7 @@ export default function PerfilScreen() {
                 />
               </View>
               <Text style={[styles.previewDesc, { color: colors.textMuted }]}>
-                Modelos 3D .glb (Chester + human_walker.glb a la par) activos en Buenos Aires.
+                Modelos 3D animados .glb (Chester + persona_final.glb a la par) activos en Buenos Aires.
               </Text>
             </View>
           </View>
@@ -1168,7 +1168,7 @@ export default function PerfilScreen() {
           </View>
 
           <Text style={[styles.memberFooter, { color: colors.textMuted }]}>
-            PawPals Buenos Aires • {activeUser?.level ?? 'Nivel 14'}
+            Chestar Buenos Aires • {activeUser?.level ?? 'Nivel 14'}
           </Text>
         </View>
       </ScrollView>
