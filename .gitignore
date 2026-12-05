@@ -5,9 +5,30 @@ node_modules/
 .env
 .env.*
 !.env.example
+*.local
 .env*.local
 
-# Carpetas temporales y builds de Expo / Metro / React Native
+# Firebase / Google Services
+google-services.json
+GoogleService-Info.plist
+
+# Credenciales de firma de Android y claves privadas
+*.keystore
+*.jks
+*.p8
+*.p12
+*.key
+*.pem
+*.mobileprovision
+*.orig.*
+keystore.properties
+signing.properties
+release.keystore
+debug.keystore
+local.properties
+android/local.properties
+
+# Carpetas temporales y builds de Expo / Metro / React Native / Android
 .expo/
 .expo-shared/
 dist/
@@ -21,16 +42,13 @@ temp/
 *.tmp
 *.log
 
-# Carpetas nativas generadas en la raíz y artefactos de compilación
+# Carpetas nativas generadas y artefactos de compilación
 /android/
 /ios/
-*.jks
-*.p8
-*.p12
-*.key
-*.mobileprovision
-*.orig.*
-*.keystore
+android/app/build/
+modules/*/android/build/
+**/build/
+**/.gradle/
 *.apk
 *.aab
 
