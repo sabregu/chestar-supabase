@@ -46,6 +46,7 @@ import {
   type MapPlacePoi,
 } from '@/services/apiContract';
 import Mapbox, { MAP_STYLE_URL } from '@/services/mapbox';
+import { snapCoordToNearestStreet } from '@/services/mapMatching';
 import { ensureNotificationChannel } from '@/services/notifications';
 import {
   avatarPresetToPair,
@@ -60,7 +61,7 @@ import {
 import { useAppTheme } from '@/theme/ThemeContext';
 import { haversineMeters, offsetLngLat, type LngLat } from '@/utils/geo';
 
-const DEFAULT_ALMAGRO_CENTER: LngLat = [-58.422, -34.6085];
+const DEFAULT_ALMAGRO_CENTER: LngLat = [-58.421998, -34.608573];
 
 interface FriendPinItem {
   id: string;
@@ -230,7 +231,9 @@ export default function Mapa3DScreen() {
         }).catch(() => null);
 
         if (current && mounted) {
-          const coord: LngLat = [current.coords.longitude, current.coords.latitude];
+          const rawCoord: LngLat = [current.coords.longitude, current.coords.latitude];
+          const coord = await snapCoordToNearestStreet(rawCoord);
+          if (!mounted) return;
           const heading =
             typeof current.coords.heading === 'number' && current.coords.heading >= 0
               ? current.coords.heading
@@ -252,14 +255,19 @@ export default function Mapa3DScreen() {
           },
           (loc) => {
             if (!mounted) return;
-            const coord: LngLat = [loc.coords.longitude, loc.coords.latitude];
+            const rawCoord: LngLat = [loc.coords.longitude, loc.coords.latitude];
             const heading =
               typeof loc.coords.heading === 'number' && loc.coords.heading >= 0
                 ? loc.coords.heading
                 : userHeading;
-            setUserCoord(coord);
-            setUserHeading(heading);
-            pushLocationToCloud(coord[1], coord[0], heading).catch(() => undefined);
+            snapCoordToNearestStreet(rawCoord)
+              .then((coord) => {
+                if (!mounted) return;
+                setUserCoord(coord);
+                setUserHeading(heading);
+                pushLocationToCloud(coord[1], coord[0], heading).catch(() => undefined);
+              })
+              .catch(() => undefined);
           },
         );
       } catch {

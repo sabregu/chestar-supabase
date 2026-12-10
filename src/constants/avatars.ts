@@ -252,70 +252,35 @@ export function getDogAvatar(id?: string | null): DogAvatarPreset {
   return DOG_AVATARS.find((d) => d.id === id) ?? DOG_AVATARS[0];
 }
 
-const resolvedGlbCache = new Map<string, Promise<string | number>>();
-
 /**
- * Resuelve cualquier asset `.glb` (`require(...)`) a una URI `file:///.../*.glb`
- * cuando corre con Metro (Dev Client), porque Metro sirve URLs sin extensión `.glb`
- * (`/assets/?unstable_path=...`) que Mapbox Core v11 rechaza con "Unknown model file type".
+ * Resuelve cualquier asset `.glb` (`require(...)`) a una URI compatible con `RNMBXModels.kt`:
+ * - En Dev Client (Metro): `http://127.0.0.1:8081/glb-models/<relPath>` (termina en `.glb` sin query params).
+ * - En build Release (APK): devuelve el ID numérico de `require(...)` para que `ModelUtils.resolveUri`
+ *   lo extraiga nativamente desde `res/raw`.
  */
 export function resolveGlbModelAsset(
   modelAsset: number,
-  fileName: string,
-): Promise<string | number> {
-  const safeName = fileName.endsWith('.glb') ? fileName : `${fileName}.glb`;
-  const cacheKey = `v7:${safeName}`;
-  const existingPromise = resolvedGlbCache.get(cacheKey);
-  if (existingPromise) return existingPromise;
+  relativeModelPath: string,
+): string | number {
+  const cleanRel = relativeModelPath.replace(/^models\//, '').replace(/^\/+/, '');
+  const assetSource = Image.resolveAssetSource(modelAsset);
+  const uri = assetSource?.uri ?? '';
 
-  const task = (async (): Promise<string | number> => {
-    const assetSource = Image.resolveAssetSource(modelAsset);
-    const uri = assetSource?.uri ?? '';
-
-    // En build release empaquetado con asset://...glb o file://...glb directo
-    if (
-      (uri.startsWith('asset://') || uri.startsWith('file://')) &&
-      uri.split('?')[0].toLowerCase().endsWith('.glb')
-    ) {
-      return uri;
+  if (uri.startsWith('http://') || uri.startsWith('https://')) {
+    try {
+      const origin = new URL(uri).origin;
+      return `${origin}/glb-models/${cleanRel}`;
+    } catch {
+      return modelAsset;
     }
+  }
 
-    const modelsDir = `${FileSystem.documentDirectory}models_v7/`;
-    await FileSystem.makeDirectoryAsync(modelsDir, { intermediates: true }).catch(() => undefined);
-    const destUri = `${modelsDir}${safeName}`;
-
-    const info = await FileSystem.getInfoAsync(destUri).catch(() => ({ exists: false }));
-    if (info.exists && 'size' in info && (info.size ?? 0) > 100) {
-      return destUri;
-    }
-
-    if (uri.startsWith('http://') || uri.startsWith('https://')) {
-      const dl = await FileSystem.downloadAsync(uri, destUri);
-      if (dl.status >= 200 && dl.status < 300) {
-        return dl.uri;
-      }
-      throw new Error(`No se pudo descargar ${safeName} (HTTP ${dl.status})`);
-    }
-
-    if (uri.startsWith('file://')) {
-      await FileSystem.copyAsync({ from: uri, to: destUri });
-      return destUri;
-    }
-
-    return modelAsset;
-  })().catch((err) => {
-    resolvedGlbCache.delete(cacheKey);
-    throw err;
-  });
-
-  resolvedGlbCache.set(cacheKey, task);
-  return task;
+  return modelAsset;
 }
 
 export async function resolveAvatarGlbUri(
   preset: HumanAvatarPreset | DogAvatarPreset,
 ): Promise<string> {
-  const fileName = preset.assetRelativePath.replace(/\//g, '_');
-  const resolved = await resolveGlbModelAsset(preset.modelAsset, fileName);
-  return typeof resolved === 'string' ? resolved : fileName;
+  const resolved = resolveGlbModelAsset(preset.modelAsset, preset.assetRelativePath);
+  return typeof resolved === 'string' ? resolved : preset.assetRelativePath;
 }

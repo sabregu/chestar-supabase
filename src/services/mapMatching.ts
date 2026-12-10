@@ -16,6 +16,7 @@ import {
 import {
   cumulativeDistances,
   distanceLngLat,
+  haversineMeters,
   projectPointOnPolyline,
   smoothPolyline,
   type LngLat,
@@ -172,4 +173,53 @@ export function projectPhotosOntoRoute(
       coord: projected.coord,
     };
   });
+}
+
+let lastSnapCache: { raw: LngLat; snapped: LngLat } | null = null;
+
+/**
+ * Ajusta una coordenada GPS (por ejemplo dentro de un edificio/casa) a la calle o
+ * vereda peatonal transitable más cercana usando Mapbox Directions (`walking`),
+ * evitando que el avatar 3D quede oculto dentro de un edificio extruido.
+ */
+export async function snapCoordToNearestStreet(raw: LngLat): Promise<LngLat> {
+  if (
+    lastSnapCache &&
+    haversineMeters(raw[1], raw[0], lastSnapCache.raw[1], lastSnapCache.raw[0]) < 6
+  ) {
+    return lastSnapCache.snapped;
+  }
+
+  const token = (process.env.EXPO_PUBLIC_MAPBOX_TOKEN ?? '').trim();
+  if (!token.startsWith('pk.')) {
+    return raw;
+  }
+
+  try {
+    const lng = raw[0];
+    const lat = raw[1];
+    const url =
+      `https://api.mapbox.com/directions/v5/mapbox/walking/` +
+      `${lng.toFixed(6)},${lat.toFixed(6)};${(lng + 0.00001).toFixed(6)},${(lat + 0.00001).toFixed(6)}` +
+      `?access_token=${encodeURIComponent(token)}`;
+
+    const res = await fetch(url);
+    if (!res.ok) return raw;
+    const json = (await res.json()) as {
+      waypoints?: Array<{ location?: [number, number] }>;
+    };
+    const loc = json.waypoints?.[0]?.location;
+    if (Array.isArray(loc) && loc.length === 2) {
+      const snapped: LngLat = [loc[0], loc[1]];
+      const dist = haversineMeters(raw[1], raw[0], snapped[1], snapped[0]);
+      // Sólo aplicar snap si la calle más cercana está dentro de 150 m
+      if (dist <= 150) {
+        lastSnapCache = { raw, snapped };
+        return snapped;
+      }
+    }
+  } catch {
+    // Fallback offline a la coordenada original
+  }
+  return raw;
 }

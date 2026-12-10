@@ -324,10 +324,6 @@ export const Map3DView = React.forwardRef<Mapbox.MapView, Map3DViewProps>(functi
   ref,
 ) {
   const [cacheReady, setCacheReady] = useState(rnmbxCacheCleaned);
-  const [resolvedModels, setResolvedModels] = useState<Record<string, string | number> | null>(
-    null,
-  );
-  const [hasAnimFramesLoaded, setHasAnimFramesLoaded] = useState(false);
 
   useEffect(() => {
     if (rnmbxCacheCleaned) return;
@@ -357,77 +353,41 @@ export const Map3DView = React.forwardRef<Mapbox.MapView, Map3DViewProps>(functi
   const dogPreset = refCompanion?.dog;
   const needsAnimations = allCompanions.some((c) => !c.state.isIdle);
 
-  // Resuelve los .glb a rutas `file:///.../*.glb` válidas para Mapbox v11 (también en Metro Dev Client)
-  useEffect(() => {
-    if (!cacheReady || !humanPreset || !dogPreset) return;
-    let alive = true;
+  // Resuelve los .glb a URLs limpias terminadas en `.glb` (Dev Client) o assets nativos (Release)
+  const resolvedModels = useMemo<Record<string, string | number> | null>(() => {
+    if (!cacheReady || !humanPreset || !dogPreset) return null;
 
-    (async () => {
-      try {
-        const [idleHumanUri, idleDogUri] = await Promise.all([
-          resolveGlbModelAsset(humanPreset.modelAsset, 'persona_final.glb'),
-          resolveGlbModelAsset(dogPreset.modelAsset, 'perro_final.glb'),
-        ]);
-
-        const baseMap: Record<string, string | number> = {
-          [HUMAN_IDLE_KEY]: idleHumanUri,
-          [DOG_IDLE_KEY]: idleDogUri,
-        };
-
-        if (!needsAnimations) {
-          if (alive) {
-            setResolvedModels(baseMap);
-            setHasAnimFramesLoaded(false);
-          }
-          return;
-        }
-
-        // Mostrar primero los modelos base y cargar los 12 frames de animación de Blender
-        if (alive) {
-          setResolvedModels(baseMap);
-        }
-
-        const humanFrames = humanPreset.animationFrames?.length
-          ? humanPreset.animationFrames
-          : [humanPreset.modelAsset];
-        const dogFrames = dogPreset.animationFrames?.length
-          ? dogPreset.animationFrames
-          : [dogPreset.modelAsset];
-
-        const [resolvedHumanFrames, resolvedDogFrames] = await Promise.all([
-          Promise.all(
-            humanFrames.map((asset, idx) =>
-              resolveGlbModelAsset(asset, `persona_f${String(idx).padStart(2, '0')}.glb`),
-            ),
-          ),
-          Promise.all(
-            dogFrames.map((asset, idx) =>
-              resolveGlbModelAsset(asset, `perro_f${String(idx).padStart(2, '0')}.glb`),
-            ),
-          ),
-        ]);
-
-        const fullMap: Record<string, string | number> = { ...baseMap };
-        resolvedHumanFrames.forEach((uri, idx) => {
-          fullMap[`${HUMAN_ANIM_KEY_PREFIX}${idx}`] = uri;
-        });
-        resolvedDogFrames.forEach((uri, idx) => {
-          fullMap[`${DOG_ANIM_KEY_PREFIX}${idx}`] = uri;
-        });
-
-        if (alive) {
-          setResolvedModels(fullMap);
-          setHasAnimFramesLoaded(true);
-        }
-      } catch (e) {
-        console.warn('[Map3DView] error resolviendo modelos .glb:', e);
-      }
-    })();
-
-    return () => {
-      alive = false;
+    const map: Record<string, string | number> = {
+      [HUMAN_IDLE_KEY]: resolveGlbModelAsset(humanPreset.modelAsset, 'humans/persona_final.glb'),
+      [DOG_IDLE_KEY]: resolveGlbModelAsset(dogPreset.modelAsset, 'dogs/perro_final.glb'),
     };
+
+    if (needsAnimations) {
+      const humanFrames = humanPreset.animationFrames?.length
+        ? humanPreset.animationFrames
+        : [humanPreset.modelAsset];
+      const dogFrames = dogPreset.animationFrames?.length
+        ? dogPreset.animationFrames
+        : [dogPreset.modelAsset];
+
+      humanFrames.forEach((asset, idx) => {
+        map[`${HUMAN_ANIM_KEY_PREFIX}${idx}`] = resolveGlbModelAsset(
+          asset,
+          `humans/frames/persona_f${String(idx).padStart(2, '0')}.glb`,
+        );
+      });
+      dogFrames.forEach((asset, idx) => {
+        map[`${DOG_ANIM_KEY_PREFIX}${idx}`] = resolveGlbModelAsset(
+          asset,
+          `dogs/frames/perro_f${String(idx).padStart(2, '0')}.glb`,
+        );
+      });
+    }
+
+    return map;
   }, [cacheReady, humanPreset, dogPreset, needsAnimations]);
+
+  const hasAnimFramesLoaded = Boolean(resolvedModels && needsAnimations);
 
   return (
     <Mapbox.MapView ref={ref} {...props} styleURL={styleURL} surfaceView={!textureView}>
