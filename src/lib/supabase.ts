@@ -11,7 +11,15 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient } from '@supabase/supabase-js';
 import { AppState, type AppStateStatus } from 'react-native';
 
-const SUPABASE_URL = (process.env.EXPO_PUBLIC_SUPABASE_URL ?? '').trim();
+const RAW_SUPABASE_URL = (process.env.EXPO_PUBLIC_SUPABASE_URL ?? '').trim();
+const SUPABASE_URL = (() => {
+  if (!RAW_SUPABASE_URL) return '';
+  try {
+    return new URL(RAW_SUPABASE_URL).origin;
+  } catch {
+    return RAW_SUPABASE_URL.replace(/\/+$/, '');
+  }
+})();
 const SUPABASE_ANON_KEY = (process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '').trim();
 
 /** `false` si faltan las variables EXPO_PUBLIC_SUPABASE_* en `.env`. */
