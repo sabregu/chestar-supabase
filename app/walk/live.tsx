@@ -25,8 +25,8 @@ import {
 } from '@/constants/avatars';
 import { CHESTER_PHOTO, getCommunityDogImage } from '@/constants/communityImages';
 import demoRouteData from '@/constants/demoRouteData.json';
+import { useAuth } from '@/context/AuthContext';
 import {
-  getActiveCommunityUser,
   getActiveWalk,
   getPawPalsSettings,
   getRoutePoints,
@@ -34,7 +34,6 @@ import {
   getWalkEvents,
   getWalkPhotos,
   subscribeCommunityChanges,
-  type CommunityUser,
   type Walk,
   type WalkEvent,
   type WalkEventType,
@@ -56,6 +55,10 @@ import {
   tickPhotoPrompt,
   type PhotoPromptState,
 } from '@/services/photoScheduler';
+import {
+  syncCompletedWalkToSupabase,
+  upsertMyLiveLocation,
+} from '@/services/socialRepository';
 import { ensureTrackingForActiveWalk, openAppSettings, requestWalkPermissions } from '@/services/tracking';
 import { useAppTheme } from '@/theme/ThemeContext';
 import { formatDuration } from '@/utils/format';
@@ -89,7 +92,7 @@ const EVENT_META: Record<
 
 export default function LiveWalkScreen() {
   const { colors } = useAppTheme();
-  const [activeUser, setActiveUser] = useState<CommunityUser | null>(null);
+  const { bundle } = useAuth();
   const [walk, setWalk] = useState<Walk | null>(null);
   const [walkState, setWalkState] = useState<WalkLiveState>('idle');
   const [walkPhotos, setWalkPhotos] = useState<WalkPhoto[]>([]);
@@ -107,13 +110,11 @@ export default function LiveWalkScreen() {
   const walkIdRef = useRef<string | null>(null);
 
   const refresh = useCallback(async () => {
-    const [user, active, settings, avatars] = await Promise.all([
-      getActiveCommunityUser(),
+    const [active, settings, avatars] = await Promise.all([
       getActiveWalk(),
       getPawPalsSettings(),
       getSelectedAvatars(),
     ]);
-    setActiveUser(user);
     setSelectedAvatars(avatars);
     setAutoPhotosOn(settings.autoPhotosEnabled);
 
@@ -133,6 +134,15 @@ export default function LiveWalkScreen() {
       setEventsDuringWalk(evs);
       if (pts.length >= 2) {
         setRouteCoords(pts.map((p) => [p.longitude, p.latitude]));
+        const latest = pts[pts.length - 1];
+        if (bundle?.profile.visibility_in_map) {
+          upsertMyLiveLocation({
+            lat: latest.latitude,
+            lng: latest.longitude,
+            heading: 0,
+            isWalking: true,
+          }).catch(() => undefined);
+        }
       } else {
         setRouteCoords((demoRouteData.matchedCoords as LngLat[]) ?? []);
       }
@@ -147,7 +157,7 @@ export default function LiveWalkScreen() {
       setWalkState((prev) => (prev === 'completed' ? 'completed' : 'idle'));
       setRouteCoords((demoRouteData.matchedCoords as LngLat[]) ?? []);
     }
-  }, []);
+  }, [bundle?.profile.visibility_in_map]);
 
   useFocusEffect(
     useCallback(() => {
@@ -229,7 +239,7 @@ export default function LiveWalkScreen() {
       router.push({ pathname: '/recap/[walkId]', params: { walkId: DEMO_WALK_ID } });
       return;
     }
-    const dogName = activeUser?.dog_name ?? 'Chester';
+    const dogName = bundle?.dog?.name ?? 'Chester';
     Alert.alert(
       'Finalizar Paseo en Vivo',
       `¿Terminar el paseo con ${dogName} y generar el Video Recap 3D (9:16)?`,
@@ -243,6 +253,18 @@ export default function LiveWalkScreen() {
             try {
               const finishedId = walk.id;
               await apiFinishWalk(finishedId);
+              if (bundle?.profile.visibility_in_map && routeCoords.length > 0) {
+                const lastPt = routeCoords[routeCoords.length - 1];
+                upsertMyLiveLocation({
+                  lat: lastPt[1],
+                  lng: lastPt[0],
+                  heading: 0,
+                  isWalking: false,
+                }).catch(() => undefined);
+              }
+              syncCompletedWalkToSupabase(finishedId).catch((err) =>
+                console.warn('[live] sync walk error:', err),
+              );
               setWalkState('completed');
               await refresh();
               router.replace({ pathname: '/recap/[walkId]', params: { walkId: finishedId } });
@@ -272,8 +294,8 @@ export default function LiveWalkScreen() {
     if (routeCoords.length > 0) {
       return routeCoords[Math.min(routeCoords.length - 1, Math.floor(routeCoords.length * 0.58))];
     }
-    return [activeUser?.longitude ?? -58.422, activeUser?.latitude ?? -34.6085];
-  }, [routeCoords, activeUser]);
+    return [-58.422, -34.6085];
+  }, [routeCoords]);
 
   const handleLogEventDuringWalk = async (type: WalkEventType) => {
     const targetWalkId = walk?.id ?? DEMO_WALK_ID;
@@ -307,9 +329,9 @@ export default function LiveWalkScreen() {
     }
   };
 
-  const dogName = activeUser?.dog_name ?? 'Chester';
-  const dogBreed = activeUser?.dog_breed ?? 'Golden Retriever';
-  const locationLabel = activeUser?.location_label ?? 'Almagro';
+  const dogName = bundle?.dog?.name ?? 'Chester';
+  const dogBreed = bundle?.dog?.breed ?? 'Golden Retriever';
+  const locationLabel = 'Buenos Aires';
 
   // Métricas en vivo tipadas según el contrato: distance_km, duration_seconds, avg_pace, calories_burned
   const duration_seconds: number = walk
@@ -515,14 +537,14 @@ export default function LiveWalkScreen() {
             <View style={styles.hudDogLeft}>
               <Image
                 source={getCommunityDogImage(
-                  activeUser?.id ?? 'user_seba',
-                  activeUser?.dog_photo_uri,
+                  bundle?.profile.id ?? 'chester',
+                  bundle?.dog?.photo_url ?? bundle?.profile.avatar_url,
                 )}
                 style={[styles.hudDogAvatar, { borderColor: colors.primary }]}
               />
               <View>
                 <Text style={[styles.hudDogName, { color: colors.text }]}>
-                  {activeUser?.name ?? 'Sebastián'} & {dogName}
+                  {bundle?.profile.name || 'Tutor'} & {dogName}
                 </Text>
                 <Text style={[styles.hudDogMood, { color: colors.textMuted }]}>
                   Avatar 3D animado persona_final.glb + Chester a la par (~1.1 m)

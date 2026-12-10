@@ -66,6 +66,7 @@ interface ThemeContextValue {
   setThemeMode: (mode: ThemeMode) => void;
   setAccentColor: (accent: AccentColorId) => void;
   setPaletteId: (paletteId: ThemePaletteId) => void;
+  applyRemoteTheme: (themeMode?: string | null, accentColor?: string | null) => void;
 }
 
 const THEME_STORAGE_KEY = 'pawpals_theme_v2';
@@ -201,6 +202,24 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const applyRemoteTheme = useCallback(
+    (remoteMode?: string | null, remoteAccent?: string | null) => {
+      setStored((prev) => {
+        const theme_mode = remoteMode ? normalizeThemeMode(remoteMode) : prev.theme_mode;
+        const accent_color = remoteAccent
+          ? normalizeAccentColor(remoteAccent)
+          : prev.accent_color;
+        if (theme_mode === prev.theme_mode && accent_color === prev.accent_color) {
+          return prev;
+        }
+        const next: StoredTheme = { theme_mode, accent_color };
+        setUserSetting(THEME_STORAGE_KEY, next).catch(() => undefined);
+        return next;
+      });
+    },
+    [],
+  );
+
   const setPaletteId = useCallback(
     (id: ThemePaletteId) => {
       setAccentColor(normalizeAccentColor(id));
@@ -230,8 +249,17 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       setThemeMode,
       setAccentColor,
       setPaletteId,
+      applyRemoteTheme,
     };
-  }, [resolvedMode, stored.theme_mode, stored.accent_color, setThemeMode, setAccentColor, setPaletteId]);
+  }, [
+    resolvedMode,
+    stored.theme_mode,
+    stored.accent_color,
+    setThemeMode,
+    setAccentColor,
+    setPaletteId,
+    applyRemoteTheme,
+  ]);
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }

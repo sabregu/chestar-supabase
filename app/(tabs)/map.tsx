@@ -1,8 +1,9 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import type { FeatureCollection, Point } from 'geojson';
+import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
 import { useFocusEffect, useNavigation } from 'expo-router';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Image,
   type ImageSourcePropType,
@@ -16,7 +17,11 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Map3DView, type AvatarRenderState } from '@/components/Map3DView';
+import {
+  Map3DView,
+  type AvatarRenderState,
+  type FriendAvatarRenderState,
+} from '@/components/Map3DView';
 import { PawPalsHeader } from '@/components/PawPalsHeader';
 import { PHOTO_CHANNEL_ID } from '@/constants';
 import {
@@ -29,24 +34,29 @@ import {
   getCommunityAccentColor,
   getCommunityDogImage,
 } from '@/constants/communityImages';
+import { useAuth } from '@/context/AuthContext';
 import {
-  type CommunityUser,
-  getActiveCommunityUser,
+  getActiveWalk,
   getSelectedAvatars,
-  listVisibleLiveFriendsOnMap,
   subscribeCommunityChanges,
 } from '@/db/database';
 import {
-  apiGetMapNearby,
-  apiPatchProfileVisibility,
-  apiPostUserLocation,
   BUENOS_AIRES_PARKS_AND_AMENITIES,
   type MapNearbyFilter,
   type MapPlacePoi,
 } from '@/services/apiContract';
 import Mapbox, { MAP_STYLE_URL } from '@/services/mapbox';
 import { ensureNotificationChannel } from '@/services/notifications';
-import { seedTestCommunityIfEmpty } from '@/services/socialSeed';
+import {
+  avatarPresetToPair,
+  deleteMyLiveLocation,
+  formatHandle,
+  listFriendsLiveLocationsCloud,
+  subscribeLiveLocationsRealtime,
+  updateMyProfile,
+  upsertMyLiveLocation,
+  type LiveLocationRecord,
+} from '@/services/socialRepository';
 import { useAppTheme } from '@/theme/ThemeContext';
 import { haversineMeters, offsetLngLat, type LngLat } from '@/utils/geo';
 
@@ -54,11 +64,11 @@ const DEFAULT_ALMAGRO_CENTER: LngLat = [-58.422, -34.6085];
 
 interface FriendPinItem {
   id: string;
-  user: CommunityUser;
+  record: LiveLocationRecord;
   dogName: string;
   ownerName: string;
+  handle: string;
   breedAge: string;
-  rating: number;
   distanceMeters: number;
   distanceLabel: string;
   bio: string;
@@ -66,26 +76,29 @@ interface FriendPinItem {
   accentColor: string;
   imageSource: ImageSourcePropType;
   coord: LngLat;
-  locationLabel: string;
+  heading: number;
+  isWalking: boolean;
+  avatarPreset: string;
 }
 
 function formatMetersLabel(meters: number): string {
   if (meters >= 1000) {
     return `${(meters / 1000).toFixed(1)} km`;
   }
-  return `${Math.max(25, Math.round(meters / 10) * 10)} m`;
+  return `${Math.max(15, Math.round(meters / 10) * 10)} m`;
 }
 
 export default function Mapa3DScreen() {
   const { colors } = useAppTheme();
+  const { bundle, refreshBundle } = useAuth();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
 
-  const [activeUser, setActiveUser] = useState<CommunityUser | null>(null);
-  const [liveFriends, setLiveFriends] = useState<CommunityUser[]>([]);
-  const [placesPois, setPlacesPois] = useState<MapPlacePoi[]>(BUENOS_AIRES_PARKS_AND_AMENITIES);
+  const [liveFriends, setLiveFriends] = useState<LiveLocationRecord[]>([]);
+  const [placesPois] = useState<MapPlacePoi[]>(BUENOS_AIRES_PARKS_AND_AMENITIES);
   const [avatars, setAvatars] = useState<SelectedAvatars>(DEFAULT_AVATARS);
   const [userCoord, setUserCoord] = useState<LngLat>(DEFAULT_ALMAGRO_CENTER);
+  const [userHeading, setUserHeading] = useState(20);
   const [cameraCenter, setCameraCenter] = useState<LngLat>(DEFAULT_ALMAGRO_CENTER);
   const [cameraZoom, setCameraZoom] = useState(17.3);
   const [cameraPitch] = useState(58);
@@ -96,57 +109,159 @@ export default function Mapa3DScreen() {
   const [selectedFilter, setSelectedFilter] = useState<MapNearbyFilter>('parks');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Ventana flotante: null por defecto para que el mapa esté 100% libre y en grande;
-  // sólo se abre al presionar un perro en el mapa.
   const [selectedFriendId, setSelectedFriendId] = useState<string | null>(null);
   const [wavedByDog, setWavedByDog] = useState<Record<string, boolean>>({});
   const [profileModalVisible, setProfileModalVisible] = useState(false);
   const [animPhase, setAnimPhase] = useState(0);
 
-  const loadState = useCallback(async () => {
-    await seedTestCommunityIfEmpty();
-    const [user, savedAvatars] = await Promise.all([
-      getActiveCommunityUser(),
-      getSelectedAvatars(),
-    ]);
-    const [visibleFriends, nearbyRes] = await Promise.all([
-      listVisibleLiveFriendsOnMap(user.id),
-      apiGetMapNearby({
-        lat: user.latitude,
-        lng: user.longitude,
-        radius_km: 3.5,
-        filter: selectedFilter,
-      }),
-    ]);
-    setActiveUser(user);
-    setLiveFriends(visibleFriends);
-    setPlacesPois([...nearbyRes.parks, ...nearbyRes.amenities]);
-    setAvatars(savedAvatars);
-    const nextUserCoord: LngLat = [user.longitude, user.latitude];
-    setUserCoord(nextUserCoord);
-    setCameraCenter((prev) =>
-      prev[0] === DEFAULT_ALMAGRO_CENTER[0] && prev[1] === DEFAULT_ALMAGRO_CENTER[1]
-        ? nextUserCoord
-        : prev,
-    );
-  }, [selectedFilter]);
+  const hasCenteredOnUserRef = useRef(false);
+  const lastUpsertTsRef = useRef(0);
+  const visibilityRef = useRef(bundle?.profile.visibility_in_map ?? true);
+  visibilityRef.current = bundle?.profile.visibility_in_map ?? true;
 
+  const loadFriendsAndAvatars = useCallback(async () => {
+    const [savedAvatars, friendsLocs] = await Promise.all([
+      getSelectedAvatars(),
+      listFriendsLiveLocationsCloud().catch(() => [] as LiveLocationRecord[]),
+    ]);
+    setAvatars(savedAvatars);
+    setLiveFriends(friendsLocs);
+  }, []);
+
+  // Animación de frames 3D + refresco inicial al enfocar la pestaña
   useFocusEffect(
     useCallback(() => {
-      loadState().catch(() => undefined);
+      loadFriendsAndAvatars().catch(() => undefined);
       const timer = setInterval(() => {
         setAnimPhase((p) => (p + (Math.PI * 2) / 12) % (Math.PI * 20));
       }, 85);
       return () => clearInterval(timer);
-    }, [loadState]),
+    }, [loadFriendsAndAvatars]),
   );
 
+  // Suscripción local a cambios de perfil/amistades
   useEffect(() => {
-    const unsub = subscribeCommunityChanges(() => {
-      loadState().catch(() => undefined);
+    return subscribeCommunityChanges(() => {
+      loadFriendsAndAvatars().catch(() => undefined);
     });
+  }, [loadFriendsAndAvatars]);
+
+  // Suscripción Realtime por WebSockets (`supabase.channel('live-dogs')`) a `live_locations`
+  useEffect(() => {
+    const myId = bundle?.profile.id;
+    const unsub = subscribeLiveLocationsRealtime((ev) => {
+      if (ev.userId === myId) return;
+
+      if (ev.eventType === 'DELETE') {
+        setLiveFriends((prev) => prev.filter((item) => item.user_id !== ev.userId));
+        return;
+      }
+
+      if (ev.lat == null || ev.lng == null) return;
+
+      let needsHydrate = false;
+      setLiveFriends((prev) => {
+        const idx = prev.findIndex((item) => item.user_id === ev.userId);
+        if (idx === -1) {
+          needsHydrate = true;
+          return prev;
+        }
+        const next = [...prev];
+        next[idx] = {
+          ...next[idx],
+          lat: ev.lat!,
+          lng: ev.lng!,
+          heading: ev.heading ?? next[idx].heading,
+          is_walking: ev.isWalking ?? next[idx].is_walking,
+          updated_at: ev.updatedAt ?? new Date().toISOString(),
+        };
+        return next;
+      });
+
+      if (needsHydrate) {
+        loadFriendsAndAvatars().catch(() => undefined);
+      }
+    });
+
     return unsub;
-  }, [loadState]);
+  }, [bundle?.profile.id, loadFriendsAndAvatars]);
+
+  // Seguimiento GPS en primer plano y `upsert` a `live_locations` cuando `visibility_in_map` está activo
+  useEffect(() => {
+    let mounted = true;
+    let locSub: Location.LocationSubscription | null = null;
+
+    const pushLocationToCloud = async (lat: number, lng: number, heading: number) => {
+      if (!visibilityRef.current) return;
+      const nowMs = Date.now();
+      if (nowMs - lastUpsertTsRef.current < 4000) return;
+      lastUpsertTsRef.current = nowMs;
+      const active = await getActiveWalk().catch(() => null);
+      await upsertMyLiveLocation({
+        lat,
+        lng,
+        heading,
+        isWalking: Boolean(active),
+      });
+    };
+
+    (async () => {
+      try {
+        const perm = await Location.getForegroundPermissionsAsync();
+        let status = perm.status;
+        if (status !== 'granted') {
+          const req = await Location.requestForegroundPermissionsAsync();
+          status = req.status;
+        }
+        if (status !== 'granted' || !mounted) return;
+
+        const current = await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.Balanced,
+        }).catch(() => null);
+
+        if (current && mounted) {
+          const coord: LngLat = [current.coords.longitude, current.coords.latitude];
+          const heading =
+            typeof current.coords.heading === 'number' && current.coords.heading >= 0
+              ? current.coords.heading
+              : 20;
+          setUserCoord(coord);
+          setUserHeading(heading);
+          if (!hasCenteredOnUserRef.current) {
+            hasCenteredOnUserRef.current = true;
+            setCameraCenter(coord);
+          }
+          pushLocationToCloud(coord[1], coord[0], heading).catch(() => undefined);
+        }
+
+        locSub = await Location.watchPositionAsync(
+          {
+            accuracy: Location.Accuracy.Balanced,
+            timeInterval: 5000,
+            distanceInterval: 4,
+          },
+          (loc) => {
+            if (!mounted) return;
+            const coord: LngLat = [loc.coords.longitude, loc.coords.latitude];
+            const heading =
+              typeof loc.coords.heading === 'number' && loc.coords.heading >= 0
+                ? loc.coords.heading
+                : userHeading;
+            setUserCoord(coord);
+            setUserHeading(heading);
+            pushLocationToCloud(coord[1], coord[0], heading).catch(() => undefined);
+          },
+        );
+      } catch {
+        // Fallback silencioso a coordenadas por defecto
+      }
+    })();
+
+    return () => {
+      mounted = false;
+      locSub?.remove();
+    };
+  }, [bundle?.profile.visibility_in_map]);
 
   useEffect(() => {
     navigation.setOptions({
@@ -164,40 +279,62 @@ export default function Mapa3DScreen() {
   }, [isFullscreen, navigation, colors, insets.bottom]);
 
   const toggleLiveVisibility = async () => {
-    if (!activeUser) return;
-    const nextVal = !activeUser.share_live_location;
-    await apiPatchProfileVisibility({ visibility_in_map: nextVal });
-    if (nextVal) {
-      await apiPostUserLocation({ lat: userCoord[1], lng: userCoord[0] });
+    if (!bundle) return;
+    const nextVal = !bundle.profile.visibility_in_map;
+    try {
+      await updateMyProfile({ visibility_in_map: nextVal });
+      if (nextVal) {
+        lastUpsertTsRef.current = 0;
+        const active = await getActiveWalk().catch(() => null);
+        await upsertMyLiveLocation({
+          lat: userCoord[1],
+          lng: userCoord[0],
+          heading: userHeading,
+          isWalking: Boolean(active),
+        });
+      } else {
+        await deleteMyLiveLocation();
+      }
+      await refreshBundle();
+    } catch (e) {
+      console.warn('[map] toggleLiveVisibility error:', e);
     }
   };
 
   const friendPins = useMemo<FriendPinItem[]>(() => {
-    return liveFriends.map((f) => {
-      const coord: LngLat = [f.longitude, f.latitude];
+    return liveFriends.map((loc) => {
+      const coord: LngLat = [loc.lng, loc.lat];
       const distMeters = Math.round(
         haversineMeters(userCoord[1], userCoord[0], coord[1], coord[0]),
       );
+      const dog = loc.owner?.dog;
+      const profile = loc.owner?.profile;
+      const breed = dog?.breed || 'Perro';
+      const ageLabel = dog?.age != null ? `${dog.age} años` : '';
       return {
-        id: f.id,
-        user: f,
-        dogName: f.dog_name,
-        ownerName: f.name,
-        breedAge: `${f.dog_breed} · ${f.dog_age_years} años`,
-        rating: f.dog_rating,
+        id: loc.user_id,
+        record: loc,
+        dogName: dog?.name || 'Perro amigo',
+        ownerName: profile?.name || 'Tutor',
+        handle: formatHandle(profile?.handle ?? ''),
+        breedAge: ageLabel ? `${breed} · ${ageLabel}` : breed,
         distanceMeters: distMeters,
         distanceLabel: formatMetersLabel(distMeters),
-        bio: `“${f.bio}”`,
-        temperaments: f.attributes,
-        accentColor: getCommunityAccentColor(f.id),
-        imageSource: getCommunityDogImage(f.id, f.dog_photo_uri),
+        bio: dog?.bio ? `“${dog.bio}”` : 'Paseando en vivo con Chestar 🐾',
+        temperaments: dog?.temperament?.length ? dog.temperament : ['Amigable', 'En vivo'],
+        accentColor: getCommunityAccentColor(loc.user_id),
+        imageSource: getCommunityDogImage(
+          loc.user_id,
+          dog?.photo_url ?? profile?.avatar_url,
+        ),
         coord,
-        locationLabel: f.location_label,
+        heading: loc.heading ?? 0,
+        isWalking: loc.is_walking,
+        avatarPreset: dog?.avatar_preset ?? 'bandana',
       };
     });
   }, [liveFriends, userCoord]);
 
-  // Sólo devuelve un perro si el usuario explícitamente presionó su pin en el mapa
   const selectedDog = useMemo<FriendPinItem | null>(() => {
     if (!selectedFriendId) return null;
     return friendPins.find((p) => p.id === selectedFriendId) ?? null;
@@ -256,13 +393,10 @@ export default function Mapa3DScreen() {
     const hotspots: Array<{ base: LngLat; offsetM: number; bearing: number; weight: number }> = [
       { base: plazaAlmagro, offsetM: 0, bearing: 0, weight: 1.0 },
       { base: plazaAlmagro, offsetM: 35, bearing: 45, weight: 0.92 },
-      { base: plazaAlmagro, offsetM: 60, bearing: 180, weight: 0.85 },
       { base: parqueCentenario, offsetM: 0, bearing: 0, weight: 0.98 },
       { base: parqueCentenario, offsetM: 65, bearing: 90, weight: 0.88 },
-      { base: parqueCentenario, offsetM: 90, bearing: 240, weight: 0.8 },
       { base: userCoord, offsetM: 0, bearing: 0, weight: 0.72 },
-      { base: userCoord, offsetM: 140, bearing: 120, weight: 0.32 },
-      { base: userCoord, offsetM: 210, bearing: 300, weight: 0.28 },
+      ...friendPins.map((f) => ({ base: f.coord, offsetM: 0, bearing: 0, weight: 0.9 })),
     ];
     hotspots.forEach((h, idx) => {
       features.push({
@@ -276,23 +410,40 @@ export default function Mapa3DScreen() {
       });
     });
     return { type: 'FeatureCollection', features };
-  }, [userCoord]);
+  }, [userCoord, friendPins]);
+
+  const liveOnMap = bundle?.profile.visibility_in_map ?? true;
 
   const avatarState = useMemo<AvatarRenderState | undefined>(() => {
-    if (!activeUser?.share_live_location) return undefined;
+    if (!liveOnMap) return undefined;
     return {
       position: userCoord,
-      bearing: cameraHeading,
+      bearing: userHeading || cameraHeading,
       stepPhase: animPhase,
       human: getHumanAvatar(avatars.humanId),
       dog: getDogAvatar(avatars.dogId),
     };
-  }, [activeUser?.share_live_location, userCoord, cameraHeading, animPhase, avatars]);
+  }, [liveOnMap, userCoord, userHeading, cameraHeading, animPhase, avatars]);
+
+  // Modelos 3D `.glb` (Persona + Perro) de cada amigo conectado en tiempo real (`live_locations`)
+  const friendAvatars3D = useMemo<FriendAvatarRenderState[]>(() => {
+    return friendPins.map((friend, idx) => {
+      const pair = avatarPresetToPair(friend.avatarPreset);
+      return {
+        id: friend.id,
+        position: friend.coord,
+        bearing: friend.heading || 25,
+        stepPhase: friend.isWalking ? animPhase + idx * 0.9 : animPhase * 0.4 + idx,
+        human: getHumanAvatar(pair.humanId),
+        dog: getDogAvatar(pair.dogId),
+      };
+    });
+  }, [friendPins, animPhase]);
 
   const handleSelectDog = (dog: FriendPinItem) => {
     setSelectedFriendId(dog.id);
     setCameraCenter(dog.coord);
-    setCameraZoom(16.3);
+    setCameraZoom(17.1);
   };
 
   const handleSearchSubmit = () => {
@@ -302,7 +453,7 @@ export default function Mapa3DScreen() {
       (d) =>
         d.dogName.toLowerCase().includes(q) ||
         d.ownerName.toLowerCase().includes(q) ||
-        d.locationLabel.toLowerCase().includes(q),
+        d.handle.toLowerCase().includes(q),
     );
     if (matchedDog) {
       handleSelectDog(matchedDog);
@@ -326,7 +477,7 @@ export default function Mapa3DScreen() {
         await Notifications.scheduleNotificationAsync({
           content: {
             title: `🐾 ¡Saludo enviado a ${dog.dogName}!`,
-            body: `${activeUser?.dog_name ?? 'Chester'} y ${activeUser?.name ?? 'Sebastián'} le enviaron una huellita a ${dog.dogName} (${dog.locationLabel}).`,
+            body: `${bundle?.dog?.name ?? 'Tu perro'} y ${bundle?.profile.name ?? 'vos'} saludaron a ${dog.dogName}.`,
             sound: 'default',
           },
           trigger: {
@@ -342,7 +493,6 @@ export default function Mapa3DScreen() {
     }
   };
 
-  const liveOnMap = activeUser?.share_live_location ?? true;
   const isWaved = selectedDog ? !!wavedByDog[selectedDog.id] : false;
 
   return (
@@ -350,18 +500,19 @@ export default function Mapa3DScreen() {
       {!isFullscreen && (
         <PawPalsHeader
           title="Chestar"
-          avatarUri={activeUser?.dog_photo_uri || undefined}
+          avatarUri={bundle?.dog?.photo_url ?? bundle?.profile.avatar_url ?? undefined}
           onSearchPress={handleSearchSubmit}
         />
       )}
 
-      {/* Mapa 3D en GRANDE ocupando todo el espacio principal (flex: 1) */}
+      {/* Mapa 3D en tiempo real con modelos .glb del usuario + amigos conectados */}
       <View style={styles.mapFullContainer}>
         <Map3DView
           style={StyleSheet.absoluteFill}
           styleURL={MAP_STYLE_URL}
           textureView={true}
           avatarState={avatarState}
+          friendAvatars={friendAvatars3D}
           compassEnabled={false}
           scaleBarEnabled={false}
           logoEnabled
@@ -430,7 +581,7 @@ export default function Mapa3DScreen() {
             />
           </Mapbox.ShapeSource>
 
-          {/* Pines interactivos de perros activos (al tocar abre la ventana flotante) */}
+          {/* Pines interactivos sobre amigos conectados en vivo (`live_locations`) */}
           <Mapbox.ShapeSource
             id="pawpals-nearby-dogs-source"
             shape={dogsGeoJson}
@@ -463,7 +614,7 @@ export default function Mapa3DScreen() {
           </Mapbox.ShapeSource>
         </Map3DView>
 
-        {/* Controles Superiores Flotantes: Buscador + Chips de Filtro (parks | amenities | active_dogs) + Calor + Visibilidad */}
+        {/* Controles Superiores Flotantes */}
         {!isFullscreen && (
           <View style={styles.topFloatingPanel}>
             <View style={styles.searchAndQuickRow}>
@@ -478,7 +629,7 @@ export default function Mapa3DScreen() {
                   value={searchQuery}
                   onChangeText={setSearchQuery}
                   onSubmitEditing={handleSearchSubmit}
-                  placeholder="Buscar perros (Luna, Rocco) o plazas..."
+                  placeholder="Buscar amigos en vivo o plazas..."
                   placeholderTextColor={colors.textMuted}
                   style={[styles.searchInput, { color: colors.text }]}
                 />
@@ -527,7 +678,7 @@ export default function Mapa3DScreen() {
               </Pressable>
             </View>
 
-            {/* Chips de Filtro: parks | amenities | active_dogs + acceso rápido a amigos activos */}
+            {/* Chips de Filtro + amigos conectados en vivo */}
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -549,7 +700,7 @@ export default function Mapa3DScreen() {
                 {
                   id: 'active_dogs' as const,
                   icon: 'dog-side',
-                  label: `Perros Activos (${friendPins.length})`,
+                  label: `En vivo (${friendPins.length})`,
                   color: colors.primary,
                 },
               ].map((chip) => {
@@ -620,8 +771,7 @@ export default function Mapa3DScreen() {
           </View>
         )}
 
-        {/* Controles flotantes derechos sobre el mapa:
-            Botón de Pantalla Completa reubicado en la posición superior derecha donde antes estaba el botón de modo 3D */}
+        {/* Controles flotantes derechos */}
         <View
           style={[
             styles.mapRightControls,
@@ -662,7 +812,7 @@ export default function Mapa3DScreen() {
 
           <Pressable
             accessibilityLabel="Zoom"
-            onPress={() => setCameraZoom((z) => (z > 17.2 ? 15.2 : z + 0.6))}
+            onPress={() => setCameraZoom((z) => (z > 17.6 ? 15.6 : z + 0.6))}
             style={[
               styles.mapFloatBtn,
               { backgroundColor: colors.surface, borderColor: colors.border },
@@ -672,16 +822,12 @@ export default function Mapa3DScreen() {
           </Pressable>
         </View>
 
-        {/* VENTANA FLOTANTE DEL PERRO SELECCIONADO:
-            Sólo aparece cuando el usuario presiona un perro en el mapa (selectedDog !== null) */}
+        {/* Ventana flotante del amigo seleccionado */}
         {selectedDog && (
           <View
             style={[
               styles.floatingDogWindow,
-              {
-                backgroundColor: colors.surface,
-                borderColor: colors.primary,
-              },
+              { backgroundColor: colors.surface, borderColor: colors.primary },
             ]}
           >
             <View style={styles.sheetTopRow}>
@@ -691,10 +837,7 @@ export default function Mapa3DScreen() {
                   <View
                     style={[
                       styles.dogOnlineDot,
-                      {
-                        backgroundColor: colors.success,
-                        borderColor: colors.surface,
-                      },
+                      { backgroundColor: colors.success, borderColor: colors.surface },
                     ]}
                   />
                 </View>
@@ -704,20 +847,20 @@ export default function Mapa3DScreen() {
                     <Text style={[styles.dogName, { color: colors.text }]}>
                       {selectedDog.dogName}
                     </Text>
-                    <MaterialCommunityIcons
-                      name="check-decagram"
-                      size={18}
-                      color={colors.primary}
-                    />
+                    <MaterialCommunityIcons name="check-decagram" size={18} color={colors.primary} />
                   </View>
                   <Text style={[styles.dogBreed, { color: colors.textMuted }]}>
                     {selectedDog.breedAge} · {selectedDog.ownerName}
                   </Text>
                   <View style={styles.ratingRow}>
-                    <MaterialCommunityIcons name="star" size={14} color="#FBBF24" />
-                    <Text style={styles.ratingNum}>{selectedDog.rating}</Text>
+                    <MaterialCommunityIcons
+                      name={selectedDog.isWalking ? 'walk' : 'map-marker-radius'}
+                      size={14}
+                      color={colors.success}
+                    />
                     <Text style={[styles.ratingShared, { color: colors.textMuted }]}>
-                      · {selectedDog.distanceLabel} ({selectedDog.locationLabel})
+                      {selectedDog.isWalking ? 'En paseo ahora' : 'En vivo'} ·{' '}
+                      {selectedDog.distanceLabel}
                     </Text>
                   </View>
                 </View>
@@ -746,8 +889,7 @@ export default function Mapa3DScreen() {
                   style={[
                     styles.tempChip,
                     {
-                      backgroundColor:
-                        idx === 0 ? colors.primaryContainer : colors.surfaceHigh,
+                      backgroundColor: idx === 0 ? colors.primaryContainer : colors.surfaceHigh,
                       borderColor: idx === 0 ? colors.primary : colors.border,
                     },
                   ]}
@@ -755,9 +897,7 @@ export default function Mapa3DScreen() {
                   <Text
                     style={[
                       styles.tempChipText,
-                      {
-                        color: idx === 0 ? colors.accentLight : colors.textMuted,
-                      },
+                      { color: idx === 0 ? colors.accentLight : colors.textMuted },
                     ]}
                   >
                     {temp}
@@ -771,9 +911,7 @@ export default function Mapa3DScreen() {
                 onPress={() => handleWavePaw(selectedDog)}
                 style={[
                   styles.waveBtn,
-                  {
-                    backgroundColor: isWaved ? colors.success : colors.primary,
-                  },
+                  { backgroundColor: isWaved ? colors.success : colors.primary },
                 ]}
               >
                 <MaterialCommunityIcons name="paw" size={18} color="#FFFFFF" />
@@ -786,20 +924,11 @@ export default function Mapa3DScreen() {
                 onPress={() => setProfileModalVisible(true)}
                 style={[
                   styles.viewProfileBtn,
-                  {
-                    backgroundColor: colors.surfaceHigh,
-                    borderColor: colors.border,
-                  },
+                  { backgroundColor: colors.surfaceHigh, borderColor: colors.border },
                 ]}
               >
-                <MaterialCommunityIcons
-                  name="eye-outline"
-                  size={18}
-                  color={colors.accentLight}
-                />
-                <Text style={[styles.viewProfileText, { color: colors.text }]}>
-                  Ver perfil
-                </Text>
+                <MaterialCommunityIcons name="eye-outline" size={18} color={colors.accentLight} />
+                <Text style={[styles.viewProfileText, { color: colors.text }]}>Ver perfil</Text>
               </Pressable>
             </View>
           </View>
@@ -840,8 +969,8 @@ export default function Mapa3DScreen() {
                     {selectedDog.breedAge}
                   </Text>
                   <Text style={[styles.friendOwner, { color: colors.accentLight }]}>
-                    Tutor/a: {selectedDog.ownerName} ({selectedDog.user.handle}) ·{' '}
-                    {selectedDog.locationLabel}
+                    Tutor/a: {selectedDog.ownerName} ({selectedDog.handle}) ·{' '}
+                    {selectedDog.distanceLabel}
                   </Text>
                 </View>
               </View>
@@ -854,10 +983,7 @@ export default function Mapa3DScreen() {
                     key={t}
                     style={[
                       styles.tempChip,
-                      {
-                        backgroundColor: colors.surfaceHigh,
-                        borderColor: colors.border,
-                      },
+                      { backgroundColor: colors.surfaceHigh, borderColor: colors.border },
                     ]}
                   >
                     <Text style={[styles.tempChipText, { color: colors.text }]}>{t}</Text>
@@ -887,10 +1013,7 @@ export default function Mapa3DScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  mapFullContainer: {
-    flex: 1,
-    position: 'relative',
-  },
+  mapFullContainer: { flex: 1, position: 'relative' },
   topFloatingPanel: {
     position: 'absolute',
     top: 10,
@@ -995,7 +1118,6 @@ const styles = StyleSheet.create({
   dogName: { fontSize: 19, fontWeight: '800' },
   dogBreed: { fontSize: 12.5, fontWeight: '600', marginTop: 1 },
   ratingRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
-  ratingNum: { color: '#FBBF24', fontSize: 12, fontWeight: '800' },
   ratingShared: { fontSize: 11.5 },
   dogBio: { fontSize: 12.5, lineHeight: 18 },
   temperamentRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },

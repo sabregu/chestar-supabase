@@ -19,6 +19,10 @@ export interface AvatarRenderState {
   dog: DogAvatarPreset;
 }
 
+export interface FriendAvatarRenderState extends AvatarRenderState {
+  id: string;
+}
+
 export interface Map3DViewProps extends Omit<MapViewProps, 'surfaceView'> {
   /**
    * [Android] Renderiza el mapa en un TextureView (en lugar de GLSurfaceView).
@@ -26,10 +30,14 @@ export interface Map3DViewProps extends Omit<MapViewProps, 'surfaceView'> {
    */
   textureView?: boolean;
   /**
-   * Estado del par: 1 Persona 3D (`human_walker.glb`) + 1 Perro 3D (`perro_final.glb` de Blender)
+   * Estado del par del usuario activo: 1 Persona 3D (`persona_final.glb`) + 1 Perro 3D (`perro_final.glb`)
    * unidos por una correa 3D.
    */
   avatarState?: AvatarRenderState;
+  /**
+   * Pares Persona 3D + Perro 3D de amigos conectados en vivo (`live_locations`).
+   */
+  friendAvatars?: FriendAvatarRenderState[];
 }
 
 /** Desplazamiento lateral (~1.1 m reales escalados al visor 3D) para que caminen a la par sin superponerse */
@@ -81,21 +89,20 @@ interface ExtrudedLeashSegmentProps {
 }
 
 /**
- * Calcula las posiciones de la única Persona 3D (human_walker.glb) y el único Perro 3D (perro_final.glb),
- * y construye únicamente la correa 3D suspendida en el aire desde la mano de la persona hasta el collar del perro.
+ * Calcula las posiciones de la Persona 3D (persona_final.glb) y el Perro 3D (perro_final.glb),
+ * y construye la correa 3D suspendida en el aire desde la mano de la persona hasta el collar del perro.
  */
 function buildCompanionPositionsAndLeash3D(state: AvatarRenderState): {
   humanPosition: LngLat;
   dogPosition: LngLat;
   leashLine: Feature<LineString>;
-  leash3DSegments: FeatureCollection<Polygon, ExtrudedLeashSegmentProps>;
+  leash3DSegments: Array<Feature<Polygon, ExtrudedLeashSegmentProps>>;
 } {
   const { position, bearing, stepPhase, dog } = state;
   const S = 4.6;
   const humanStride = Math.sin(stepPhase) * 0.14 * S;
   const dogStride = Math.cos(stepPhase * 1.4) * 0.18 * S;
 
-  // Separación lateral entre la única persona (izquierda) y el único perro (derecha, levemente adelantado)
   const lateralSeparation = COMPANION_LATERAL_OFFSET_METERS * S;
   const humanPos = offsetLngLat(
     offsetLngLat(position, humanStride * 0.35, bearing),
@@ -108,14 +115,12 @@ function buildCompanionPositionsAndLeash3D(state: AvatarRenderState): {
     (bearing + 90) % 360,
   );
 
-  // Coordenada exacta de la mano derecha de human_walker.glb (altura visual ~7.15 m con scale 8.8)
   const handCoord = offsetLngLat(
     offsetLngLat(humanPos, 0.08 * S, bearing),
     0.34 * S,
     (bearing + 90) % 360,
   );
 
-  // Coordenada exacta del cuello/collar delantero de perro_final.glb (altura visual ~4.6 m con scale 10.2)
   const collarCoord = offsetLngLat(dogPos, 0.32 * S, bearing);
 
   const leashColor = dog.collarColor || '#E11D48';
@@ -124,7 +129,6 @@ function buildCompanionPositionsAndLeash3D(state: AvatarRenderState): {
 
   const segments: Array<Feature<Polygon, ExtrudedLeashSegmentProps>> = [];
 
-  // Collar 3D en el cuello del perro donde engancha la correa
   segments.push({
     type: 'Feature',
     properties: {
@@ -135,8 +139,10 @@ function buildCompanionPositionsAndLeash3D(state: AvatarRenderState): {
     geometry: orientedBoxPolygon(collarCoord, bearing, 0, 0, 0.56, 1.05),
   });
 
-  // Correa 3D suspendida en catenaria desde la mano de la persona hasta el cuello del perro
-  const totalDistM = Math.max(0.4, haversineMeters(handCoord[1], handCoord[0], collarCoord[1], collarCoord[0]));
+  const totalDistM = Math.max(
+    0.4,
+    haversineMeters(handCoord[1], handCoord[0], collarCoord[1], collarCoord[0]),
+  );
   const leashBearing = bearingLngLat(handCoord, collarCoord);
   const numSteps = 14;
   const segLen = (totalDistM / numSteps) * 1.15;
@@ -148,7 +154,6 @@ function buildCompanionPositionsAndLeash3D(state: AvatarRenderState): {
       handCoord[1] + (collarCoord[1] - handCoord[1]) * t,
     ];
     const linearZ = handHeightM * (1 - t) + collarHeightM * t;
-    // Curva catenaria natural de la correa con leve balanceo al caminar
     const dynamicSag = (0.72 + Math.sin(stepPhase * 1.4) * 0.1) * 4 * t * (1 - t);
     const zMid = linearZ - dynamicSag;
 
@@ -168,18 +173,15 @@ function buildCompanionPositionsAndLeash3D(state: AvatarRenderState): {
     dogPosition: dogPos,
     leashLine: {
       type: 'Feature',
-      properties: {},
+      properties: { color: leashColor },
       geometry: { type: 'LineString', coordinates: [handCoord, collarCoord] },
     },
-    leash3DSegments: {
-      type: 'FeatureCollection',
-      features: segments,
-    },
+    leash3DSegments: segments,
   };
 }
 
 export const Map3DView = React.forwardRef<Mapbox.MapView, Map3DViewProps>(function Map3DView(
-  { textureView = true, styleURL = MAP_STYLE_URL, avatarState, children, ...props },
+  { textureView = true, styleURL = MAP_STYLE_URL, avatarState, friendAvatars, children, ...props },
   ref,
 ) {
   const [cacheReady, setCacheReady] = useState(rnmbxCacheCleaned);
@@ -193,8 +195,22 @@ export const Map3DView = React.forwardRef<Mapbox.MapView, Map3DViewProps>(functi
       .finally(() => setCacheReady(true));
   }, []);
 
-  const humanPreset = avatarState?.human;
-  const dogPreset = avatarState?.dog;
+  const allCompanions = useMemo<Array<{ key: string; state: AvatarRenderState }>>(() => {
+    const list: Array<{ key: string; state: AvatarRenderState }> = [];
+    if (avatarState) {
+      list.push({ key: 'self', state: avatarState });
+    }
+    if (friendAvatars && friendAvatars.length > 0) {
+      for (const f of friendAvatars) {
+        list.push({ key: `friend-${f.id}`, state: f });
+      }
+    }
+    return list;
+  }, [avatarState, friendAvatars]);
+
+  const refCompanion = allCompanions[0]?.state;
+  const humanPreset = refCompanion?.human;
+  const dogPreset = refCompanion?.dog;
 
   const modelsMap = useMemo<Record<string, number> | null>(() => {
     if (!humanPreset || !dogPreset || !cacheReady) return null;
@@ -215,81 +231,78 @@ export const Map3DView = React.forwardRef<Mapbox.MapView, Map3DViewProps>(functi
     return map;
   }, [humanPreset, dogPreset, cacheReady]);
 
-  const humanFrameCount = humanPreset?.animationFrames?.length || 1;
-  const dogFrameCount = dogPreset?.animationFrames?.length || 1;
-  const humanModelId = `${HUMAN_ANIM_KEY_PREFIX}${phaseToFrameIndex(avatarState?.stepPhase ?? 0, humanFrameCount)}`;
-  // Chester trota ligeramente más ágil (1.25x) que la zancada humana
-  const dogModelId = `${DOG_ANIM_KEY_PREFIX}${phaseToFrameIndex((avatarState?.stepPhase ?? 0) * 1.25, dogFrameCount)}`;
+  const combined = useMemo(() => {
+    const humanFeatures: Array<Feature<Point>> = [];
+    const dogFeatures: Array<Feature<Point>> = [];
+    const leashLines: Array<Feature<LineString>> = [];
+    const leashSegments: Array<Feature<Polygon, ExtrudedLeashSegmentProps>> = [];
 
-  const companionGeometry = useMemo(
-    () => (avatarState ? buildCompanionPositionsAndLeash3D(avatarState) : null),
-    [avatarState],
-  );
+    for (const item of allCompanions) {
+      const { state, key } = item;
+      const geom = buildCompanionPositionsAndLeash3D(state);
+      const hFrames = state.human.animationFrames?.length || 1;
+      const dFrames = state.dog.animationFrames?.length || 1;
+      const hModelId = `${HUMAN_ANIM_KEY_PREFIX}${phaseToFrameIndex(state.stepPhase, hFrames)}`;
+      const dModelId = `${DOG_ANIM_KEY_PREFIX}${phaseToFrameIndex(state.stepPhase * 1.25, dFrames)}`;
+      const hYaw = Math.round((state.bearing + (state.human.rotationOffset ?? 0) + 360) % 360);
+      const dYaw = Math.round((state.bearing + (state.dog.rotationOffset ?? 0) + 360) % 360);
 
-  // Dos ShapeSource independientes con modelId dinámico por frame de animación Blender
-  // para reproducir ArmatureAction (persona) y Trote_Cola_Loop (perro) sin parpadeo.
-  const humanGlbShape = useMemo<FeatureCollection<Point>>(() => {
-    if (!avatarState || !companionGeometry) {
-      return { type: 'FeatureCollection', features: [] };
-    }
-    return {
-      type: 'FeatureCollection',
-      features: [
-        {
-          type: 'Feature',
-          id: 'avatar-single-human-node',
-          properties: { modelId: humanModelId },
-          geometry: { type: 'Point', coordinates: companionGeometry.humanPosition },
+      humanFeatures.push({
+        type: 'Feature',
+        id: `human-${key}`,
+        properties: {
+          modelId: hModelId,
+          rotation: [0, 0, hYaw],
         },
-      ],
-    };
-  }, [avatarState, companionGeometry, humanModelId]);
+        geometry: { type: 'Point', coordinates: geom.humanPosition },
+      });
 
-  const dogGlbShape = useMemo<FeatureCollection<Point>>(() => {
-    if (!avatarState || !companionGeometry) {
-      return { type: 'FeatureCollection', features: [] };
-    }
-    return {
-      type: 'FeatureCollection',
-      features: [
-        {
-          type: 'Feature',
-          id: 'avatar-single-dog-node',
-          properties: { modelId: dogModelId },
-          geometry: { type: 'Point', coordinates: companionGeometry.dogPosition },
+      dogFeatures.push({
+        type: 'Feature',
+        id: `dog-${key}`,
+        properties: {
+          modelId: dModelId,
+          rotation: [0, 0, dYaw],
         },
-      ],
+        geometry: { type: 'Point', coordinates: geom.dogPosition },
+      });
+
+      leashLines.push(geom.leashLine);
+      leashSegments.push(...geom.leash3DSegments);
+    }
+
+    return {
+      humanGlbShape: { type: 'FeatureCollection', features: humanFeatures } as FeatureCollection<Point>,
+      dogGlbShape: { type: 'FeatureCollection', features: dogFeatures } as FeatureCollection<Point>,
+      leashLinesShape: {
+        type: 'FeatureCollection',
+        features: leashLines,
+      } as FeatureCollection<LineString>,
+      leash3DShape: {
+        type: 'FeatureCollection',
+        features: leashSegments,
+      } as FeatureCollection<Polygon, ExtrudedLeashSegmentProps>,
     };
-  }, [avatarState, companionGeometry, dogModelId]);
-
-  const humanYaw = avatarState
-    ? Math.round((avatarState.bearing + (avatarState.human.rotationOffset ?? 0) + 360) % 360)
-    : 0;
-  const dogYaw = avatarState
-    ? Math.round((avatarState.bearing + (avatarState.dog.rotationOffset ?? 0) + 360) % 360)
-    : 0;
-
-  const humanRotation = useMemo<number[]>(() => [0, 0, humanYaw], [humanYaw]);
-  const dogRotation = useMemo<number[]>(() => [0, 0, dogYaw], [dogYaw]);
+  }, [allCompanions]);
 
   const humanLayerStyle = useMemo(
     () => ({
       modelId: ['get', 'modelId'] as const,
       modelScale: humanPreset?.modelScale ?? [8.8, 8.8, 8.8],
-      modelRotation: humanRotation,
+      modelRotation: ['get', 'rotation'] as const,
       modelOpacity: 1,
     }),
-    [humanPreset?.modelScale, humanRotation],
+    [humanPreset?.modelScale],
   );
 
   const dogLayerStyle = useMemo(
     () => ({
       modelId: ['get', 'modelId'] as const,
       modelScale: dogPreset?.modelScale ?? [10.2, 10.2, 10.2],
-      modelRotation: dogRotation,
+      modelRotation: ['get', 'rotation'] as const,
       modelOpacity: 1,
     }),
-    [dogPreset?.modelScale, dogRotation],
+    [dogPreset?.modelScale],
   );
 
   return (
@@ -304,39 +317,39 @@ export const Map3DView = React.forwardRef<Mapbox.MapView, Map3DViewProps>(functi
 
       {children}
 
-      {avatarState && modelsMap && companionGeometry && (
+      {allCompanions.length > 0 && modelsMap && (
         <>
           <Mapbox.Models models={modelsMap} />
 
-          {/* 1. Única Persona 3D animada (ArmatureAction de persona_final.blend) */}
-          <Mapbox.ShapeSource id="avatar-human-glb-source" shape={humanGlbShape}>
+          {/* 1. Personas 3D animadas (usuario + amigos en vivo) */}
+          <Mapbox.ShapeSource id="avatar-human-glb-source" shape={combined.humanGlbShape}>
             <Mapbox.ModelLayer
               id="avatar-human-glb-layer"
               style={humanLayerStyle as React.ComponentProps<typeof Mapbox.ModelLayer>['style']}
             />
           </Mapbox.ShapeSource>
 
-          {/* 2. Único Perro 3D animado (Trote_Cola_Loop de perro_final.blend) */}
-          <Mapbox.ShapeSource id="avatar-dog-glb-source" shape={dogGlbShape}>
+          {/* 2. Perros 3D animados (usuario + amigos en vivo) */}
+          <Mapbox.ShapeSource id="avatar-dog-glb-source" shape={combined.dogGlbShape}>
             <Mapbox.ModelLayer
               id="avatar-dog-glb-layer"
               style={dogLayerStyle as React.ComponentProps<typeof Mapbox.ModelLayer>['style']}
             />
           </Mapbox.ShapeSource>
 
-          {/* 3. Correa 3D suspendida entre la mano de la persona y el collar del perro */}
-          <Mapbox.ShapeSource id="avatar-leash-line-source" shape={companionGeometry.leashLine}>
+          {/* 3. Correas 3D suspendidas entre cada persona y su perro */}
+          <Mapbox.ShapeSource id="avatar-leash-line-source" shape={combined.leashLinesShape}>
             <Mapbox.LineLayer
               id="avatar-leash-line-layer"
               style={{
-                lineColor: avatarState.dog.collarColor || '#E11D48',
+                lineColor: ['coalesce', ['get', 'color'], '#E11D48'],
                 lineWidth: 2.8,
                 lineCap: 'round',
               }}
             />
           </Mapbox.ShapeSource>
 
-          <Mapbox.ShapeSource id="avatar-leash-3d-source" shape={companionGeometry.leash3DSegments}>
+          <Mapbox.ShapeSource id="avatar-leash-3d-source" shape={combined.leash3DShape}>
             <Mapbox.FillExtrusionLayer
               id="avatar-leash-3d-layer"
               minZoomLevel={12}

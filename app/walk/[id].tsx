@@ -1,3 +1,4 @@
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as FileSystem from 'expo-file-system/legacy';
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useVideoPlayer, VideoView } from 'expo-video';
@@ -29,6 +30,11 @@ import {
   VideoFileError,
 } from '@/services/instagram';
 import { resolveMatchedWalkRoute } from '@/services/mapMatching';
+import {
+  createSocialPostCloud,
+  createSocialStoryCloud,
+  syncCompletedWalkToSupabase,
+} from '@/services/socialRepository';
 import { useAppTheme } from '@/theme/ThemeContext';
 import { formatDate, formatDistance, formatDuration, formatTime } from '@/utils/format';
 
@@ -100,6 +106,8 @@ export default function WalkDetailScreen() {
   const [avatars, setAvatars] = useState<SelectedAvatars>(DEFAULT_AVATARS);
   const [videoUri, setVideoUri] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
+  const [publishingPost, setPublishingPost] = useState(false);
+  const [publishingStory, setPublishingStory] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
@@ -161,6 +169,53 @@ export default function WalkDetailScreen() {
     }
   };
 
+  const handlePublishPost = async () => {
+    if (!walk || publishingPost) return;
+    setPublishingPost(true);
+    try {
+      const synced = await syncCompletedWalkToSupabase(walk.id, { localVideoUri: videoUri });
+      const mediaUrl = synced.video_url ?? synced.photo_urls?.[0] ?? null;
+      await createSocialPostCloud({
+        walkId: synced.id,
+        mediaUrl,
+        mediaType: synced.video_url ? 'recap_video' : 'photo',
+        caption: `Paseo completado: ${synced.distance_km.toFixed(2)} km en ${formatDuration(synced.duration_seconds)} 🐾`,
+        parkName: 'Buenos Aires',
+      });
+      Alert.alert('¡Publicado en el Feed! 🐾', 'Tu paseo ya aparece en Inicio para tu manada.');
+    } catch (e) {
+      Alert.alert('No se pudo publicar', e instanceof Error ? e.message : String(e));
+    } finally {
+      setPublishingPost(false);
+    }
+  };
+
+  const handlePublishStory = async () => {
+    if (!walk || publishingStory) return;
+    setPublishingStory(true);
+    try {
+      const synced = await syncCompletedWalkToSupabase(walk.id, { localVideoUri: videoUri });
+      const mediaUrl = synced.video_url ?? synced.photo_urls?.[0] ?? null;
+      if (!mediaUrl) {
+        Alert.alert(
+          'Falta multimedia',
+          'Primero exportá el Video Recap 3D o sacá una foto en el paseo para subirlo a tu Historia.',
+        );
+        return;
+      }
+      await createSocialStoryCloud({
+        mediaUrl,
+        mediaType: synced.video_url ? 'recap_video' : 'photo',
+        parkName: 'Recap 3D · Buenos Aires',
+      });
+      Alert.alert('¡Subido a tu Historia (24h)! ✨', 'Ya está disponible en Historias de Inicio.');
+    } catch (e) {
+      Alert.alert('No se pudo subir a Historias', e instanceof Error ? e.message : String(e));
+    } finally {
+      setPublishingStory(false);
+    }
+  };
+
   if (!walk) return <View style={[styles.container, { backgroundColor: colors.background }]} />;
 
   return (
@@ -198,6 +253,37 @@ export default function WalkDetailScreen() {
         loading={sharing}
         style={{ backgroundColor: colors.primary }}
       />
+
+      <View style={styles.cloudActionsRow}>
+        <Pressable
+          disabled={publishingPost}
+          onPress={handlePublishPost}
+          style={[
+            styles.cloudActionBtn,
+            { backgroundColor: colors.surface, borderColor: colors.primary },
+          ]}
+        >
+          <MaterialCommunityIcons name="send-outline" size={17} color={colors.primary} />
+          <Text style={[styles.cloudActionText, { color: colors.text }]}>
+            {publishingPost ? 'Publicando…' : 'Publicar en Feed'}
+          </Text>
+        </Pressable>
+
+        <Pressable
+          disabled={publishingStory}
+          onPress={handlePublishStory}
+          style={[
+            styles.cloudActionBtn,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}
+        >
+          <MaterialCommunityIcons name="history" size={17} color={colors.accentLight} />
+          <Text style={[styles.cloudActionText, { color: colors.text }]}>
+            {publishingStory ? 'Subiendo…' : 'Subir a Historia (24h)'}
+          </Text>
+        </Pressable>
+      </View>
+
       <Pressable onPress={goGenerate} style={styles.link}>
         <Text style={[styles.linkText, { color: colors.accentLight }]}>
           {videoUri ? 'Volver a generar el video en 3D' : 'Exportar MP4 3D con el avatar actual'}
@@ -261,6 +347,19 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   video: { width: '100%', height: '100%' },
+  cloudActionsRow: { flexDirection: 'row', gap: 10, marginTop: 12 },
+  cloudActionBtn: {
+    flex: 1,
+    height: 46,
+    borderRadius: 15,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+  },
+  cloudActionText: { fontSize: 13, fontWeight: '800' },
   link: { alignItems: 'center', paddingVertical: 14 },
   linkText: { color: COLORS.primaryDark, fontWeight: '700' },
   sectionTitle: { fontSize: 17, fontWeight: '800', color: COLORS.text, marginTop: 16, marginBottom: 10 },

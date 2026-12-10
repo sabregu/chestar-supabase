@@ -17,19 +17,16 @@ import {
 
 import { PawPalsHeader } from '@/components/PawPalsHeader';
 import { getCommunityDogImage } from '@/constants/communityImages';
+import { useAuth } from '@/context/AuthContext';
 import {
   type AccountSecurityState,
-  type CommunityUser,
   DEFAULT_ACCOUNT_SECURITY,
   DEFAULT_PAWPALS_SETTINGS,
-  getActiveCommunityUser,
   getActiveWalk,
   getPawPalsSettings,
-  listAllCommunityUsers,
   listCompletedWalks,
   type PawPalsSettingsData,
   savePawPalsSettings,
-  setActiveUserId,
   setWalkVideoUri,
   subscribeCommunityChanges,
 } from '@/db/database';
@@ -37,10 +34,13 @@ import {
   apiDeleteAuthSession,
   apiGetAccountSecurity,
   apiPostAuth2FA,
-  apiPutAuthPassword,
 } from '@/services/apiContract';
 import { cancelPhotoPrompts, scheduleNextPhotoPrompt } from '@/services/photoScheduler';
-import { resetTestCommunity, seedTestCommunityIfEmpty } from '@/services/socialSeed';
+import {
+  formatHandle,
+  updateAuthPassword,
+  updateMyProfile,
+} from '@/services/socialRepository';
 import {
   ACCENT_PRESETS,
   type AccentColorId,
@@ -86,9 +86,8 @@ export default function AjustesScreen() {
     setThemeMode,
     setAccentColor,
   } = useAppTheme();
+  const { bundle, signOut } = useAuth();
 
-  const [activeUser, setActiveUser] = useState<CommunityUser | null>(null);
-  const [allUsers, setAllUsers] = useState<CommunityUser[]>([]);
   const [settings, setSettings] = useState<PawPalsSettingsData>(DEFAULT_PAWPALS_SETTINGS);
   const [securityState, setSecurityState] = useState<AccountSecurityState>(
     DEFAULT_ACCOUNT_SECURITY,
@@ -96,12 +95,12 @@ export default function AjustesScreen() {
   const [cacheBytes, setCacheBytes] = useState(0);
   const [clearingCache, setClearingCache] = useState(false);
   const [cacheCleanedFlag, setCacheCleanedFlag] = useState(false);
-  const [resettingDemo, setResettingDemo] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
-  // Modal: Cambiar contraseña (PUT /api/v1/auth/password)
+  // Modal: Cambiar contraseña (`supabase.auth.updateUser`)
   const [passwordModalVisible, setPasswordModalVisible] = useState(false);
-  const [currentPassword, setCurrentPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
 
@@ -118,15 +117,10 @@ export default function AjustesScreen() {
   }, []);
 
   const loadSettings = useCallback(async () => {
-    await seedTestCommunityIfEmpty();
-    const [user, users, saved, sec] = await Promise.all([
-      getActiveCommunityUser(),
-      listAllCommunityUsers(),
+    const [saved, sec] = await Promise.all([
       getPawPalsSettings(),
       apiGetAccountSecurity(),
     ]);
-    setActiveUser(user);
-    setAllUsers(users);
     setSettings(saved);
     setSecurityState(sec);
     await measureCache();
@@ -145,33 +139,17 @@ export default function AjustesScreen() {
     return unsub;
   }, [loadSettings]);
 
-  const handleSwitchTestUser = async (userId: string) => {
-    await setActiveUserId(userId);
+  const handleSelectThemeMode = (nextMode: ThemeMode) => {
+    setThemeMode(nextMode);
+    updateMyProfile({ theme_mode: nextMode }).catch((err) =>
+      console.warn('[settings] sync theme_mode error:', err),
+    );
   };
 
-  const handleResetDemoCommunity = () => {
-    Alert.alert(
-      'Reiniciar datos demo',
-      '¿Querés restaurar los 4 perfiles de prueba (Sebastián & Chester, Valentina & Luna, Mateo & Rocco y la solicitud pendiente de Camila & Kira) a su estado inicial?',
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Reiniciar demo',
-          style: 'destructive',
-          onPress: async () => {
-            setResettingDemo(true);
-            try {
-              await resetTestCommunity();
-              Alert.alert(
-                'Datos demo restaurados',
-                'La comunidad de prueba volvió al estado inicial con Sebastián & Chester activo y la solicitud pendiente de Camila & Kira.',
-              );
-            } finally {
-              setResettingDemo(false);
-            }
-          },
-        },
-      ],
+  const handleSelectAccentColor = (nextAccent: AccentColorId) => {
+    setAccentColor(nextAccent);
+    updateMyProfile({ accent_color: nextAccent }).catch((err) =>
+      console.warn('[settings] sync accent_color error:', err),
     );
   };
 
@@ -195,20 +173,28 @@ export default function AjustesScreen() {
 
   const handleUpdatePassword = async () => {
     if (savingPassword) return;
+    if (newPassword.trim().length < 6) {
+      Alert.alert('Revisá los datos', 'La nueva contraseña debe tener al menos 6 caracteres.');
+      return;
+    }
+    if (confirmPassword.trim() !== newPassword.trim()) {
+      Alert.alert('Revisá los datos', 'Las contraseñas no coinciden.');
+      return;
+    }
     setSavingPassword(true);
     try {
-      const res = await apiPutAuthPassword({
-        currentPassword,
-        newPassword,
-      });
-      setCurrentPassword('');
+      await updateAuthPassword(newPassword);
+      setConfirmPassword('');
       setNewPassword('');
       setPasswordModalVisible(false);
-      setSecurityState(res.state);
-      Alert.alert('Contraseña actualizada', res.message);
+      setSecurityState((prev) => ({
+        ...prev,
+        password_last_changed: 'Actualizada recién',
+      }));
+      Alert.alert('Contraseña actualizada', 'Tu nueva contraseña ya quedó guardada en Supabase.');
     } catch (err) {
       Alert.alert(
-        'Revisá los datos',
+        'No se pudo actualizar',
         err instanceof Error ? err.message : String(err),
       );
     } finally {
@@ -265,17 +251,23 @@ export default function AjustesScreen() {
     }
   };
 
-  const handleLogoutPress = () => {
+  const handleLogoutPress = async () => {
+    if (signingOut) return;
     if (!confirmLogout) {
       setConfirmLogout(true);
       setTimeout(() => setConfirmLogout(false), 3500);
       return;
     }
     setConfirmLogout(false);
-    Alert.alert(
-      'Sesión local activa',
-      `Chestar funciona 100% offline-first en tu dispositivo para ${activeUser?.name ?? 'Sebastián'} & ${activeUser?.dog_name ?? 'Chester'}. Podés alternar entre las 4 cuentas de prueba arriba.`,
-    );
+    setSigningOut(true);
+    try {
+      await signOut();
+      router.replace('/(auth)/login');
+    } catch (e) {
+      Alert.alert('Error al cerrar sesión', e instanceof Error ? e.message : String(e));
+    } finally {
+      setSigningOut(false);
+    }
   };
 
   const accentOrder: AccentColorId[] = ['orange', 'crimson', 'purple'];
@@ -289,20 +281,21 @@ export default function AjustesScreen() {
     { id: 'system', label: 'Sistema', icon: 'theme-light-dark' },
   ];
 
-  const dogName = activeUser?.dog_name ?? 'Chester';
-  const tutorName = activeUser?.name ?? 'Sebastián';
-  const passwordDateStr = securityState.password_last_changed || 'Hace 14 días';
+  const dogName = bundle?.dog?.name ?? 'Chester';
+  const tutorName = bundle?.profile.name ?? 'Tutor';
+  const avatarUri = bundle?.dog?.photo_url ?? bundle?.profile.avatar_url ?? undefined;
+  const passwordDateStr = securityState.password_last_changed || 'Protegida con Supabase Auth';
 
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
       <PawPalsHeader
         title="Chestar"
-        avatarUri={activeUser?.dog_photo_uri || undefined}
+        avatarUri={avatarUri}
         onSearchPress={() => router.push('/(tabs)/map')}
       />
 
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        {/* 1. Tarjeta de Perfil Rápido y Saludo Humano */}
+        {/* 1. Tarjeta de Perfil Rápido y Cuenta Supabase */}
         <View
           style={[
             styles.profileBanner,
@@ -317,10 +310,7 @@ export default function AjustesScreen() {
               ]}
             >
               <Image
-                source={getCommunityDogImage(
-                  activeUser?.id ?? 'user_seba',
-                  activeUser?.dog_photo_uri,
-                )}
+                source={getCommunityDogImage(bundle?.profile.id ?? 'chester', avatarUri)}
                 style={styles.bannerAvatar}
               />
               <View
@@ -353,7 +343,7 @@ export default function AjustesScreen() {
                     color="#FFFFFF"
                   />
                   <Text style={styles.founderChipText}>
-                    {activeUser?.badge ?? 'Fundador Canino'}
+                    {formatHandle(bundle?.profile.handle ?? '')}
                   </Text>
                 </View>
 
@@ -367,7 +357,7 @@ export default function AjustesScreen() {
                   ]}
                 >
                   <Text style={[styles.levelChipText, { color: colors.accentLight }]}>
-                    {activeUser?.level ?? 'Nivel 14'}
+                    Supabase Cloud
                   </Text>
                 </View>
               </View>
@@ -386,106 +376,6 @@ export default function AjustesScreen() {
               size={18}
               color={colors.accentLight}
             />
-          </Pressable>
-        </View>
-
-        {/* 1B. Selector "Cuenta de Prueba Activa" (4 usuarios + Reiniciar datos demo) */}
-        <View
-          style={[
-            styles.sectionCard,
-            { backgroundColor: colors.surface, borderColor: colors.primary },
-          ]}
-        >
-          <View style={styles.sectionHeaderRow}>
-            <View
-              style={[
-                styles.sectionIconBox,
-                { backgroundColor: colors.primarySoft, borderColor: colors.primary + '55' },
-              ]}
-            >
-              <MaterialCommunityIcons
-                name="account-switch"
-                size={21}
-                color={colors.primary}
-              />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.sectionTitle, { color: colors.text }]}>
-                Cuenta de Prueba Activa
-              </Text>
-              <Text style={[styles.sectionSub, { color: colors.textMuted }]}>
-                Simulá la red social y solicitudes de amistad desde cada usuario
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.testAccountsGrid}>
-            {allUsers.map((u) => {
-              const isSelected = u.id === activeUser?.id;
-              const shortName = u.name.split(' ')[0];
-              return (
-                <Pressable
-                  key={u.id}
-                  onPress={() => handleSwitchTestUser(u.id)}
-                  style={[
-                    styles.testAccountChip,
-                    {
-                      backgroundColor: isSelected
-                        ? colors.primaryContainer
-                        : colors.surfaceHigh,
-                      borderColor: isSelected ? colors.primary : colors.border,
-                      borderWidth: isSelected ? 2 : 1,
-                    },
-                  ]}
-                >
-                  <Image
-                    source={getCommunityDogImage(u.id, u.dog_photo_uri)}
-                    style={styles.testAccountAvatar}
-                  />
-                  <View style={{ flex: 1 }}>
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        styles.testAccountTitle,
-                        { color: colors.text, fontWeight: isSelected ? '900' : '700' },
-                      ]}
-                    >
-                      {shortName} & {u.dog_name}
-                    </Text>
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        styles.testAccountSub,
-                        { color: isSelected ? colors.accentLight : colors.textMuted },
-                      ]}
-                    >
-                      {isSelected ? '● Cuenta activa' : u.location_label}
-                    </Text>
-                  </View>
-                </Pressable>
-              );
-            })}
-          </View>
-
-          <Pressable
-            disabled={resettingDemo}
-            onPress={handleResetDemoCommunity}
-            style={[
-              styles.resetDemoBtn,
-              {
-                backgroundColor: colors.surfaceHigh,
-                borderColor: colors.border,
-              },
-            ]}
-          >
-            <MaterialCommunityIcons
-              name="restore"
-              size={18}
-              color={colors.accentLight}
-            />
-            <Text style={[styles.resetDemoBtnText, { color: colors.accentLight }]}>
-              {resettingDemo ? 'Restaurando datos demo…' : 'Reiniciar datos demo'}
-            </Text>
           </Pressable>
         </View>
 
@@ -531,7 +421,7 @@ export default function AjustesScreen() {
               return (
                 <Pressable
                   key={opt.id}
-                  onPress={() => setThemeMode(opt.id)}
+                  onPress={() => handleSelectThemeMode(opt.id)}
                   style={[
                     styles.modeBtn,
                     active && {
@@ -588,7 +478,7 @@ export default function AjustesScreen() {
               return (
                 <Pressable
                   key={id}
-                  onPress={() => setAccentColor(id)}
+                  onPress={() => handleSelectAccentColor(id)}
                   style={[
                     styles.paletteCard,
                     {
@@ -1132,9 +1022,11 @@ export default function AjustesScreen() {
               color={colors.accentLight}
             />
             <Text style={[styles.logoutText, { color: colors.accentLight }]}>
-              {confirmLogout
-                ? `¿Confirmás salir, ${tutorName}?`
-                : 'Cerrar Sesión'}
+              {signingOut
+                ? 'Cerrando sesión…'
+                : confirmLogout
+                  ? `¿Confirmás salir, ${tutorName}?`
+                  : 'Cerrar Sesión'}
             </Text>
           </Pressable>
 
@@ -1166,13 +1058,13 @@ export default function AjustesScreen() {
             </Text>
 
             <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>
-              Contraseña actual
+              Nueva contraseña (mínimo 6 caracteres)
             </Text>
             <TextInput
-              value={currentPassword}
-              onChangeText={setCurrentPassword}
+              value={newPassword}
+              onChangeText={setNewPassword}
               secureTextEntry
-              placeholder="••••••••"
+              placeholder="Nueva clave segura"
               placeholderTextColor={colors.textMuted}
               style={[
                 styles.input,
@@ -1185,13 +1077,13 @@ export default function AjustesScreen() {
             />
 
             <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>
-              Nueva contraseña (mínimo 8 caracteres)
+              Repetir nueva contraseña
             </Text>
             <TextInput
-              value={newPassword}
-              onChangeText={setNewPassword}
+              value={confirmPassword}
+              onChangeText={setConfirmPassword}
               secureTextEntry
-              placeholder="Nueva clave segura"
+              placeholder="••••••••"
               placeholderTextColor={colors.textMuted}
               style={[
                 styles.input,

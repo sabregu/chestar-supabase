@@ -1,13 +1,16 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { router, useFocusEffect } from 'expo-router';
+import { useVideoPlayer, VideoView } from 'expo-video';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Image,
-   type ImageSourcePropType,
+  type ImageSourcePropType,
   Modal,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -17,23 +20,11 @@ import {
 
 import { PawPalsHeader } from '@/components/PawPalsHeader';
 import { getCommunityDogImage } from '@/constants/communityImages';
+import { useAuth } from '@/context/AuthContext';
 import {
-  acceptFriendship,
-  type CommunityUser,
-  type FriendWithRelation,
-  getActiveCommunityUser,
   getActiveWalk,
   listCompletedWalks,
-  listDiscoverableUsers,
-  listFriendshipsForUser,
-  listVisiblePostsForUser,
-  listVisibleStoriesForUser,
-  rejectFriendship,
-  sendFriendRequest,
-  type SocialPostWithUser,
-  type SocialStoryWithUser,
   subscribeCommunityChanges,
-  toggleSocialPostLike,
   type Walk,
   type WalkWithStats,
 } from '@/db/database';
@@ -44,8 +35,27 @@ import {
   shareVideoToInstagram,
   VideoFileError,
 } from '@/services/instagram';
-import { seedTestCommunityIfEmpty } from '@/services/socialSeed';
-import { openAppSettings, requestWalkPermissions, startTracking } from '@/services/tracking';
+import {
+  acceptFriendshipCloud,
+  createSocialPostCloud,
+  createSocialStoryCloud,
+  formatHandle,
+  formatRelativeTimeEs,
+  listActiveStoriesCloud,
+  listFeedPostsCloud,
+  listFriendshipsCloud,
+  rejectFriendshipCloud,
+  searchUsersCloud,
+  sendFriendRequestCloud,
+  subscribeFriendshipsRealtime,
+  syncCompletedWalkToSupabase,
+  togglePostLikeCloud,
+  type FriendRelation,
+  type MediaType,
+  type ProfileWithDog,
+  type SocialPostFeedItem,
+  type SocialStoryFeedItem,
+} from '@/services/socialRepository';
 import { useAppTheme } from '@/theme/ThemeContext';
 import { formatDate, formatDistance, formatDuration } from '@/utils/format';
 
@@ -55,7 +65,9 @@ interface ActiveStoryModalData {
   ownerName: string;
   location: string;
   caption: string;
-  imageSource: ImageSourcePropType;
+  mediaType: MediaType;
+  mediaUrl: string;
+  avatarSource: ImageSourcePropType;
 }
 
 interface FeedComment {
@@ -64,19 +76,40 @@ interface FeedComment {
   text: string;
 }
 
+function StoryVideoPlayer({ uri }: { uri: string }) {
+  const player = useVideoPlayer(uri, (p) => {
+    p.loop = true;
+    p.muted = false;
+    p.play();
+  });
+  return <VideoView player={player} style={StyleSheet.absoluteFill} contentFit="cover" nativeControls={false} />;
+}
+
+function FeedVideoPreview({ uri }: { uri: string }) {
+  const player = useVideoPlayer(uri, (p) => {
+    p.loop = true;
+    p.muted = true;
+    p.play();
+  });
+  return <VideoView player={player} style={styles.mapPreviewImg} contentFit="cover" nativeControls={false} />;
+}
+
 export default function InicioScreen() {
   const { colors } = useAppTheme();
-  const [activeUser, setActiveUser] = useState<CommunityUser | null>(null);
-  const [stories, setStories] = useState<SocialStoryWithUser[]>([]);
-  const [posts, setPosts] = useState<SocialPostWithUser[]>([]);
-  const [friendRelations, setFriendRelations] = useState<FriendWithRelation[]>([]);
-  const [discoverable, setDiscoverable] = useState<CommunityUser[]>([]);
+  const { bundle, refreshBundle } = useAuth();
+
+  const [stories, setStories] = useState<SocialStoryFeedItem[]>([]);
+  const [posts, setPosts] = useState<SocialPostFeedItem[]>([]);
+  const [friendRelations, setFriendRelations] = useState<FriendRelation[]>([]);
+  const [discoverable, setDiscoverable] = useState<ProfileWithDog[]>([]);
+  const [friendSearchQuery, setFriendSearchQuery] = useState('');
   const [activeWalk, setActiveWalk] = useState<Walk | null>(null);
   const [walks, setWalks] = useState<WalkWithStats[]>([]);
-  const [starting, setStarting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [uploadingStory, setUploadingStory] = useState(false);
+  const [publishingWalkId, setPublishingWalkId] = useState<string | null>(null);
 
   // Historias y Modales
-  const [myStoryUri, setMyStoryUri] = useState<string | null>(null);
   const [activeStory, setActiveStory] = useState<ActiveStoryModalData | null>(null);
   const [storyWaved, setStoryWaved] = useState(false);
   const [friendsModalOpen, setFriendsModalOpen] = useState(false);
@@ -86,48 +119,28 @@ export default function InicioScreen() {
   const [walkLikes, setWalkLikes] = useState<Record<string, { count: number; liked: boolean }>>({});
   const [commentsModalPost, setCommentsModalPost] = useState<string | null>(null);
   const [newCommentText, setNewCommentText] = useState('');
-  const [commentsByPost, setCommentsByPost] = useState<Record<string, FeedComment[]>>({
-    'post-vale-1': [
-      {
-        id: 'c1',
-        author: 'Mateo Fernández & Rocco',
-        text: '¡Qué grande Luna! En 15 min pasamos por Plaza Almagro 🐾',
-      },
-      {
-        id: 'c2',
-        author: 'Sebastián & Chester',
-        text: 'Tremendo ritmo metieron hoy con el frisbee 👏',
-      },
-    ],
-    'post-mateo-1': [
-      {
-        id: 'c3',
-        author: 'Valentina Rossi & Luna',
-        text: 'Hermosa tarde en el lago de Parque Centenario ☀️',
-      },
-    ],
-  });
+  const [commentsByPost, setCommentsByPost] = useState<Record<string, FeedComment[]>>({});
 
-  const loadData = useCallback(async () => {
-    await seedTestCommunityIfEmpty();
-    await seedDemoWalkIfNeeded();
-    const user = await getActiveCommunityUser();
-    const [visStories, visPosts, relations, disc, active, completed] = await Promise.all([
-      listVisibleStoriesForUser(user.id),
-      listVisiblePostsForUser(user.id),
-      listFriendshipsForUser(user.id),
-      listDiscoverableUsers(user.id),
-      getActiveWalk(),
-      listCompletedWalks(),
-    ]);
-    setActiveUser(user);
-    setStories(visStories);
-    setPosts(visPosts);
-    setFriendRelations(relations);
-    setDiscoverable(disc);
-    setActiveWalk(active);
-    setWalks(completed);
-  }, []);
+  const loadData = useCallback(
+    async (searchText: string = friendSearchQuery) => {
+      await seedDemoWalkIfNeeded().catch(() => undefined);
+      const [visStories, visPosts, relations, disc, active, completed] = await Promise.all([
+        listActiveStoriesCloud().catch(() => [] as SocialStoryFeedItem[]),
+        listFeedPostsCloud().catch(() => [] as SocialPostFeedItem[]),
+        listFriendshipsCloud().catch(() => [] as FriendRelation[]),
+        searchUsersCloud(searchText).catch(() => [] as ProfileWithDog[]),
+        getActiveWalk(),
+        listCompletedWalks(),
+      ]);
+      setStories(visStories);
+      setPosts(visPosts);
+      setFriendRelations(relations);
+      setDiscoverable(disc);
+      setActiveWalk(active);
+      setWalks(completed);
+    },
+    [friendSearchQuery],
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -136,76 +149,137 @@ export default function InicioScreen() {
   );
 
   useEffect(() => {
-    const unsub = subscribeCommunityChanges(() => {
+    const unsubLocal = subscribeCommunityChanges(() => {
       loadData().catch(() => undefined);
     });
-    return unsub;
+    return unsubLocal;
   }, [loadData]);
 
-  const handleStartWalk = async () => {
-    if (activeWalk) {
-      router.push('/walk/live');
+  useEffect(() => {
+    const userId = bundle?.profile.id;
+    if (!userId) return;
+    return subscribeFriendshipsRealtime(userId, () => {
+      loadData().catch(() => undefined);
+    });
+  }, [bundle?.profile.id, loadData]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await Promise.all([refreshBundle(), loadData()]);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleSearchFriends = async (text: string) => {
+    setFriendSearchQuery(text);
+    const results = await searchUsersCloud(text).catch(() => [] as ProfileWithDog[]);
+    setDiscoverable(results);
+  };
+
+  const uploadPhotoStory = async (fromCamera: boolean) => {
+    setUploadingStory(true);
+    try {
+      if (fromCamera) {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (perm.status !== 'granted') {
+          Alert.alert('Permiso de cámara', 'Habilitá la cámara para sacar una foto para tu historia.');
+          return;
+        }
+      }
+      const res = fromCamera
+        ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.85 })
+        : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.85 });
+
+      if (res.canceled || !res.assets[0]?.uri) return;
+
+      const created = await createSocialStoryCloud({
+        localMediaUri: res.assets[0].uri,
+        mediaType: 'photo',
+        parkName: 'Buenos Aires',
+      });
+      await loadData();
+      setStoryWaved(false);
+      setActiveStory({
+        id: created.id,
+        dogName: created.author.dog?.name ?? 'Mi Perro',
+        ownerName: created.author.profile.name,
+        location: created.park_name ?? 'Buenos Aires',
+        caption: `Historia activa por 24 hs con ${created.author.dog?.name ?? 'tu perro'} 🐾`,
+        mediaType: created.media_type,
+        mediaUrl: created.media_url,
+        avatarSource: getCommunityDogImage(
+          created.author.profile.id,
+          created.author.dog?.photo_url ?? created.author.profile.avatar_url,
+        ),
+      });
+    } catch (e) {
+      Alert.alert('No se pudo subir la historia', e instanceof Error ? e.message : String(e));
+    } finally {
+      setUploadingStory(false);
+    }
+  };
+
+  const uploadLatestRecapToStory = async (walk: WalkWithStats) => {
+    if (!walk.video_uri) {
+      router.push({ pathname: '/recap/[walkId]', params: { walkId: walk.id } });
       return;
     }
-    setStarting(true);
+    setUploadingStory(true);
     try {
-      const perm = await requestWalkPermissions();
-      if (!perm.ok) {
-        Alert.alert(
-          'Permisos requeridos',
-          perm.reason,
-          perm.openSettings
-            ? [
-                { text: 'Cancelar', style: 'cancel' },
-                { text: 'Abrir Ajustes', onPress: openAppSettings },
-              ]
-            : undefined,
-        );
-        return;
-      }
-      await startTracking();
-      router.push('/walk/live');
+      const synced = await syncCompletedWalkToSupabase(walk.id, { localVideoUri: walk.video_uri });
+      const created = await createSocialStoryCloud({
+        mediaUrl: synced.video_url,
+        localMediaUri: synced.video_url ? null : walk.video_uri,
+        mediaType: 'recap_video',
+        parkName: 'Video Recap 3D',
+      });
+      await loadData();
+      Alert.alert('¡Historia 3D publicada! ✨', 'Tu Video Recap 3D estará visible por 24 horas.');
+      setActiveStory({
+        id: created.id,
+        dogName: created.author.dog?.name ?? 'Mi Perro',
+        ownerName: created.author.profile.name,
+        location: created.park_name ?? 'Recap 3D',
+        caption: `Video Recap 3D · ${synced.distance_km.toFixed(2)} km`,
+        mediaType: 'recap_video',
+        mediaUrl: created.media_url,
+        avatarSource: getCommunityDogImage(
+          created.author.profile.id,
+          created.author.dog?.photo_url ?? created.author.profile.avatar_url,
+        ),
+      });
     } catch (e) {
-      Alert.alert('No se pudo iniciar el paseo', e instanceof Error ? e.message : String(e));
+      Alert.alert('No se pudo subir el Video Recap', e instanceof Error ? e.message : String(e));
     } finally {
-      setStarting(false);
+      setUploadingStory(false);
     }
   };
 
   const handleMyStoryPress = () => {
+    if (uploadingStory) return;
     const latestWalk = walks[0];
-    const dogName = activeUser?.dog_name ?? 'Chester';
-    const ownerName = activeUser?.name ?? 'Sebastián';
+    const currentDogName = bundle?.dog?.name ?? 'tu perro';
     Alert.alert(
-      'Tu Historia en Chestar',
-      `¿Qué querés sumar a tu historia de hoy con ${dogName}?`,
+      'Tu Historia en Chestar (24 hs)',
+      `¿Qué querés publicar en tu historia con ${currentDogName}?`,
       [
         {
-          text: 'Elegir foto de la galería',
-          onPress: async () => {
-            const res = await ImagePicker.launchImageLibraryAsync({
-              mediaTypes: ['images'],
-              quality: 0.85,
-            });
-            if (!res.canceled && res.assets[0]?.uri) {
-              setMyStoryUri(res.assets[0].uri);
-              setActiveStory({
-                id: 'story-me',
-                dogName,
-                ownerName,
-                location: `${activeUser?.location_label ?? 'Almagro'} · Buenos Aires`,
-                caption: `Paseando con ${dogName} por ${activeUser?.location_label ?? 'Almagro'} 🐾`,
-                imageSource: { uri: res.assets[0].uri },
-              });
-            }
-          },
+          text: 'Sacar foto con cámara',
+          onPress: () => uploadPhotoStory(true),
+        },
+        {
+          text: 'Elegir foto de galería',
+          onPress: () => uploadPhotoStory(false),
         },
         ...(latestWalk
           ? [
               {
-                text: 'Ver / Compartir último Video Recap 3D',
-                onPress: () =>
-                  router.push({ pathname: '/walk/[id]', params: { id: latestWalk.id } }),
+                text: latestWalk.video_uri
+                  ? 'Subir último Video Recap 3D'
+                  : 'Renderizar y subir Video Recap 3D',
+                onPress: () => uploadLatestRecapToStory(latestWalk),
               },
             ]
           : []),
@@ -214,7 +288,29 @@ export default function InicioScreen() {
     );
   };
 
-  const toggleWalkLike = (key: string, defaultCount: number = 38) => {
+  const handleTogglePostLike = async (post: SocialPostFeedItem) => {
+    // Actualización optimista inmediata + persistencia en `post_likes`
+    const nextLiked = !post.liked_by_me;
+    setPosts((prev) =>
+      prev.map((item) =>
+        item.id === post.id
+          ? {
+              ...item,
+              liked_by_me: nextLiked,
+              likes_count: Math.max(0, item.likes_count + (nextLiked ? 1 : -1)),
+            }
+          : item,
+      ),
+    );
+    try {
+      await togglePostLikeCloud(post.id, post.liked_by_me);
+    } catch (e) {
+      Alert.alert('Error al guardar like', e instanceof Error ? e.message : String(e));
+      loadData().catch(() => undefined);
+    }
+  };
+
+  const toggleWalkLike = (key: string, defaultCount: number = 1) => {
     setWalkLikes((prev) => {
       const current = prev[key] ?? { count: defaultCount, liked: false };
       return {
@@ -231,7 +327,7 @@ export default function InicioScreen() {
     if (!commentsModalPost || !newCommentText.trim()) return;
     const item: FeedComment = {
       id: Date.now().toString(),
-      author: `${activeUser?.name ?? 'Sebastián'} & ${activeUser?.dog_name ?? 'Chester'}`,
+      author: `${bundle?.profile.name || 'Tutor'} & ${bundle?.dog?.name || 'Perro'}`,
       text: newCommentText.trim(),
     };
     setCommentsByPost((prev) => ({
@@ -266,18 +362,43 @@ export default function InicioScreen() {
     }
   };
 
+  const handlePublishLocalWalkToFeed = async (walk: WalkWithStats) => {
+    if (publishingWalkId) return;
+    setPublishingWalkId(walk.id);
+    try {
+      const synced = await syncCompletedWalkToSupabase(walk.id, { localVideoUri: walk.video_uri });
+      await createSocialPostCloud({
+        walkId: synced.id,
+        mediaUrl: synced.video_url ?? synced.photo_urls?.[0] ?? null,
+        mediaType: synced.video_url ? 'recap_video' : 'photo',
+        caption: `Paseo con ${bundle?.dog?.name ?? 'mi perro'}: ${synced.distance_km.toFixed(2)} km en ${formatDuration(synced.duration_seconds)} 🐾`,
+        parkName: 'Buenos Aires',
+      });
+      await loadData();
+      Alert.alert('¡Publicado en el Feed! 🐾', 'Tus amigos ya pueden ver tu paseo.');
+    } catch (e) {
+      Alert.alert('No se pudo publicar', e instanceof Error ? e.message : String(e));
+    } finally {
+      setPublishingWalkId(null);
+    }
+  };
+
   const incomingRequests = friendRelations.filter((r) => r.direction === 'incoming');
   const acceptedFriends = friendRelations.filter((r) => r.status === 'accepted');
   const outgoingRequests = friendRelations.filter((r) => r.direction === 'outgoing');
 
-  const firstName = (activeUser?.name ?? 'Sebastián').split(' ')[0];
-  const dogName = activeUser?.dog_name ?? 'Chester';
+  const myUserId = bundle?.profile.id ?? '';
+  const firstName = (bundle?.profile.name || 'Tutor').split(' ')[0];
+  const dogName = bundle?.dog?.name || 'Chester';
+  const myPhotoUrl = bundle?.dog?.photo_url ?? bundle?.profile.avatar_url ?? undefined;
+  const myActiveStory = stories.find((s) => s.author_id === myUserId) ?? null;
+  const friendStories = stories.filter((s) => s.author_id !== myUserId);
 
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
       <PawPalsHeader
         title="Chestar"
-        avatarUri={activeUser?.dog_photo_uri || undefined}
+        avatarUri={myPhotoUrl}
         onSearchPress={() => setFriendsModalOpen(true)}
         onFilterPress={() =>
           setFeedFilter((f) =>
@@ -288,15 +409,26 @@ export default function InicioScreen() {
           feedFilter === 'all'
             ? 'Todos'
             : feedFilter === 'friends'
-              ? 'Amigos'
+              ? 'Feed'
               : 'Recaps 3D'
         }
         filterActive={feedFilter !== 'all'}
         onNotificationsPress={() => setFriendsModalOpen(true)}
       />
 
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        {/* Saludo principal limpio (sin subtítulo de paseo ni botón lateral al perfil) */}
+      <ScrollView
+        contentContainerStyle={styles.scroll}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+          />
+        }
+      >
+        {/* Saludo principal */}
         <View style={styles.greetingRow}>
           <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <Text style={[styles.greetingTitle, { color: colors.text }]}>
@@ -325,7 +457,7 @@ export default function InicioScreen() {
           </View>
         </View>
 
-        {/* Historias (Tu historia + historias activas de amigos aceptados) */}
+        {/* Historias (Tu historia + historias activas 24h de amigos confirmados) */}
         <View style={styles.sectionHeader}>
           <View style={styles.sectionTitleRow}>
             <MaterialCommunityIcons name="access-point" size={18} color={colors.accentLight} />
@@ -335,7 +467,7 @@ export default function InicioScreen() {
           </View>
           <Pressable onPress={() => setFriendsModalOpen(true)}>
             <Text style={[styles.sectionMeta, { color: colors.accentLight }]}>
-              {acceptedFriends.length} activos · Gestionar
+              {acceptedFriends.length} amigos · Buscar
             </Text>
           </Pressable>
         </View>
@@ -346,27 +478,58 @@ export default function InicioScreen() {
           contentContainerStyle={[styles.storiesRow, { marginBottom: 18 }]}
         >
           {/* Botón "+ Tu historia" */}
-          <Pressable onPress={handleMyStoryPress} style={styles.storyItem}>
+          <Pressable
+            onPress={() => {
+              if (myActiveStory) {
+                Alert.alert('Tu Historia', '¿Querés ver tu historia actual o subir una nueva?', [
+                  {
+                    text: 'Ver mi historia',
+                    onPress: () => {
+                      setStoryWaved(false);
+                      setActiveStory({
+                        id: myActiveStory.id,
+                        dogName,
+                        ownerName: bundle?.profile.name || 'Vos',
+                        location: myActiveStory.park_name || 'Buenos Aires',
+                        caption: `Tu historia activa · ${formatRelativeTimeEs(myActiveStory.created_at)}`,
+                        mediaType: myActiveStory.media_type,
+                        mediaUrl: myActiveStory.media_url,
+                        avatarSource: getCommunityDogImage(myUserId || 'chester', myPhotoUrl),
+                      });
+                    },
+                  },
+                  { text: 'Subir nueva historia', onPress: handleMyStoryPress },
+                  { text: 'Cancelar', style: 'cancel' },
+                ]);
+              } else {
+                handleMyStoryPress();
+              }
+            }}
+            style={styles.storyItem}
+          >
             <View
               style={[
                 styles.storyRing,
                 {
-                  borderColor: myStoryUri ? colors.primary : colors.border,
+                  borderColor: myActiveStory ? colors.primary : colors.border,
                   backgroundColor: colors.surfaceHigh,
                 },
               ]}
             >
-              <Image
-                source={
-                  myStoryUri
-                    ? { uri: myStoryUri }
-                    : getCommunityDogImage(
-                        activeUser?.id ?? 'user_seba',
-                        activeUser?.dog_photo_uri,
-                      )
-                }
-                style={styles.storyImg}
-              />
+              {uploadingStory ? (
+                <View style={styles.storyLoadingBox}>
+                  <ActivityIndicator size="small" color={colors.primary} />
+                </View>
+              ) : (
+                <Image
+                  source={
+                    myActiveStory && myActiveStory.media_type === 'photo'
+                      ? { uri: myActiveStory.media_url }
+                      : getCommunityDogImage(myUserId || 'chester', myPhotoUrl)
+                  }
+                  style={styles.storyImg}
+                />
+              )}
               <View
                 style={[
                   styles.storyBadge,
@@ -380,66 +543,77 @@ export default function InicioScreen() {
               Tu historia
             </Text>
             <Text numberOfLines={1} style={[styles.storySub, { color: colors.accentLight }]}>
-              {myStoryUri ? 'Activa' : '+ Subir'}
+              {uploadingStory ? 'Subiendo…' : myActiveStory ? 'Activa 24h' : '+ Subir'}
             </Text>
           </Pressable>
 
-          {stories
-            .filter((st) => st.user_id !== activeUser?.id)
-            .map((st) => {
-              const imgSource = getCommunityDogImage(st.user_id);
-              return (
-                <Pressable
-                  key={st.id}
-                  onPress={() => {
-                    setStoryWaved(false);
-                    setActiveStory({
-                      id: st.id,
-                      dogName: st.dog_name,
-                      ownerName: st.user_name,
-                      location: st.location_label,
-                      caption: st.caption,
-                      imageSource: imgSource,
-                    });
-                  }}
-                  style={styles.storyItem}
+          {friendStories.map((st) => {
+            const avatarSource = getCommunityDogImage(
+              st.author.profile.id,
+              st.author.dog?.photo_url ?? st.author.profile.avatar_url,
+            );
+            const stDogName = st.author.dog?.name ?? st.author.profile.name;
+            return (
+              <Pressable
+                key={st.id}
+                onPress={() => {
+                  setStoryWaved(false);
+                  setActiveStory({
+                    id: st.id,
+                    dogName: stDogName,
+                    ownerName: st.author.profile.name,
+                    location: `${st.park_name || 'Buenos Aires'} · ${formatRelativeTimeEs(st.created_at)}`,
+                    caption:
+                      st.media_type === 'recap_video'
+                        ? `Video Recap 3D de ${stDogName} 🎬`
+                        : `${stDogName} en ${st.park_name || 'el parque'} 🐾`,
+                    mediaType: st.media_type,
+                    mediaUrl: st.media_url,
+                    avatarSource,
+                  });
+                }}
+                style={styles.storyItem}
+              >
+                <View
+                  style={[
+                    styles.storyRing,
+                    {
+                      borderColor: colors.primary,
+                      backgroundColor: colors.surfaceHigh,
+                    },
+                  ]}
                 >
+                  <Image
+                    source={st.media_type === 'photo' ? { uri: st.media_url } : avatarSource}
+                    style={styles.storyImg}
+                  />
                   <View
                     style={[
-                      styles.storyRing,
+                      styles.storyBadge,
                       {
-                        borderColor: colors.primary,
-                        backgroundColor: colors.surfaceHigh,
+                        borderColor: colors.background,
+                        backgroundColor:
+                          st.media_type === 'recap_video' ? colors.success : colors.primary,
                       },
                     ]}
                   >
-                    <Image source={imgSource} style={styles.storyImg} />
-                    <View
-                      style={[
-                        styles.storyBadge,
-                        {
-                          borderColor: colors.background,
-                          backgroundColor:
-                            st.badge_type === 'live' ? colors.success : colors.primary,
-                        },
-                      ]}
-                    />
+                    {st.media_type === 'recap_video' && (
+                      <MaterialCommunityIcons name="play" size={9} color="#FFFFFF" />
+                    )}
                   </View>
-                  <Text numberOfLines={1} style={[styles.storyName, { color: colors.text }]}>
-                    {st.dog_name}
-                  </Text>
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.storySub, { color: colors.accentLight }]}
-                  >
-                    {st.status_label}
-                  </Text>
-                </Pressable>
-              );
-            })}
+                </View>
+                <Text numberOfLines={1} style={[styles.storyName, { color: colors.text }]}>
+                  {stDogName}
+                </Text>
+                <Text numberOfLines={1} style={[styles.storySub, { color: colors.accentLight }]}>
+                  {st.media_type === 'recap_video' ? 'Recap 3D' : formatRelativeTimeEs(st.created_at)}
+                </Text>
+              </Pressable>
+            );
+          })}
         </ScrollView>
 
-        {/* Solicitudes de amistad pendientes (ej. Camila Gómez & Kira -> Sebastián & Chester) */}
+        {/* Solicitudes de amistad pendientes */}
         {incomingRequests.map((req) => (
           <View
             key={req.friendshipId}
@@ -453,34 +627,47 @@ export default function InicioScreen() {
           >
             <View style={styles.friendReqTop}>
               <Image
-                source={getCommunityDogImage(req.user.id, req.user.dog_photo_uri)}
+                source={getCommunityDogImage(
+                  req.other.profile.id,
+                  req.other.dog?.photo_url ?? req.other.profile.avatar_url,
+                )}
                 style={[styles.friendReqAvatar, { borderColor: colors.primary }]}
               />
               <View style={{ flex: 1 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <Text style={[styles.friendReqBadge, { color: colors.primary }]}>
-                    SOLICITUD DE AMISTAD
-                  </Text>
-                </View>
+                <Text style={[styles.friendReqBadge, { color: colors.primary }]}>
+                  SOLICITUD DE AMISTAD
+                </Text>
                 <Text style={[styles.friendReqName, { color: colors.text }]}>
-                  {req.user.name} & {req.user.dog_name} ({req.user.handle})
+                  {req.other.profile.name}
+                  {req.other.dog ? ` & ${req.other.dog.name}` : ''} (
+                  {formatHandle(req.other.profile.handle)})
                 </Text>
-                <Text style={[styles.friendReqMeta, { color: colors.textMuted }]}>
-                  {req.user.dog_breed} · {req.user.dog_age_years} años · {req.user.location_label}
-                </Text>
+                {req.other.dog && (
+                  <Text style={[styles.friendReqMeta, { color: colors.textMuted }]}>
+                    {req.other.dog.breed || 'Perro'}
+                    {req.other.dog.age != null ? ` · ${req.other.dog.age} años` : ''}
+                  </Text>
+                )}
               </View>
             </View>
-            <Text style={[styles.friendReqBio, { color: colors.textMuted }]} numberOfLines={2}>
-              “{req.user.bio}”
-            </Text>
+            {!!req.other.dog?.bio && (
+              <Text style={[styles.friendReqBio, { color: colors.textMuted }]} numberOfLines={2}>
+                “{req.other.dog.bio}”
+              </Text>
+            )}
             <View style={styles.friendReqActions}>
               <Pressable
                 onPress={async () => {
-                  await acceptFriendship(req.friendshipId);
-                  Alert.alert(
-                    '¡Nueva amiga en Tu Manada! 🐾',
-                    `Aceptaste a ${req.user.name} & ${req.user.dog_name}. Ahora podés ver su ubicación en vivo en el Mapa 3D, sus historias y sus publicaciones en el Feed.`,
-                  );
+                  try {
+                    await acceptFriendshipCloud(req.friendshipId);
+                    await loadData();
+                    Alert.alert(
+                      '¡Nuevo amigo en Tu Manada! 🐾',
+                      `Aceptaste a ${req.other.profile.name}. Ahora pueden ver su ubicación en vivo en el Mapa 3D, sus historias y sus publicaciones.`,
+                    );
+                  } catch (e) {
+                    Alert.alert('Error', e instanceof Error ? e.message : String(e));
+                  }
                 }}
                 style={[styles.acceptBtn, { backgroundColor: colors.primary }]}
               >
@@ -488,7 +675,10 @@ export default function InicioScreen() {
                 <Text style={styles.acceptBtnText}>Aceptar en mi manada</Text>
               </Pressable>
               <Pressable
-                onPress={() => rejectFriendship(req.friendshipId)}
+                onPress={async () => {
+                  await rejectFriendshipCloud(req.friendshipId).catch(() => undefined);
+                  loadData().catch(() => undefined);
+                }}
                 style={[
                   styles.rejectBtn,
                   { backgroundColor: colors.surfaceHigh, borderColor: colors.border },
@@ -500,7 +690,7 @@ export default function InicioScreen() {
           </View>
         ))}
 
-        {/* Estado dinámico: sólo se muestra si hay un paseo activo en curso (sin tarjeta fija de Paseo pendiente) */}
+        {/* Tarjeta de paseo activo si hay uno en curso */}
         {activeWalk && (
           <Pressable
             onPress={() => router.push('/walk/live')}
@@ -536,11 +726,42 @@ export default function InicioScreen() {
           </Pressable>
         )}
 
-        {/* Publicaciones de Amigos Confirmados (SQLite social_posts) */}
+        {/* Publicaciones del Feed Social en Supabase (`social_posts` + `post_likes`) */}
+        {(feedFilter === 'all' || feedFilter === 'friends') && posts.length === 0 && (
+          <View
+            style={[
+              styles.emptyFeedCard,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+            ]}
+          >
+            <MaterialCommunityIcons name="paw" size={28} color={colors.primary} />
+            <Text style={[styles.emptyFeedTitle, { color: colors.text }]}>
+              Tu Feed de Chestar está listo
+            </Text>
+            <Text style={[styles.emptyFeedSub, { color: colors.textMuted }]}>
+              Agregá amigos con el botón de la lupa o publicá uno de tus Video Recaps 3D para
+              compartirlo con tu manada.
+            </Text>
+            <Pressable
+              onPress={() => setFriendsModalOpen(true)}
+              style={[styles.emptyFeedBtn, { backgroundColor: colors.primary }]}
+            >
+              <MaterialCommunityIcons name="account-search-outline" size={16} color="#FFFFFF" />
+              <Text style={styles.acceptBtnText}>Buscar amigos</Text>
+            </Pressable>
+          </View>
+        )}
+
         {(feedFilter === 'all' || feedFilter === 'friends') &&
           posts.map((post) => {
-            const postImg = getCommunityDogImage(post.user_id);
+            const authorAvatar = getCommunityDogImage(
+              post.author.profile.id,
+              post.author.dog?.photo_url ?? post.author.profile.avatar_url,
+            );
+            const authorDogName = post.author.dog?.name ?? 'Perro';
             const extraComments = commentsByPost[post.id]?.length ?? 0;
+            const isMine = post.author_id === myUserId;
+
             return (
               <View
                 key={post.id}
@@ -551,11 +772,11 @@ export default function InicioScreen() {
               >
                 <View style={styles.feedCardHeader}>
                   <View style={styles.feedAuthorRow}>
-                    <Image source={postImg} style={styles.feedAvatar} />
+                    <Image source={authorAvatar} style={styles.feedAvatar} />
                     <View style={{ flex: 1 }}>
                       <View style={styles.authorNameRow}>
                         <Text style={[styles.authorName, { color: colors.text }]}>
-                          {post.user_name} & {post.dog_name}
+                          {post.author.profile.name} & {authorDogName}
                         </Text>
                         <MaterialCommunityIcons
                           name="check-decagram"
@@ -564,7 +785,7 @@ export default function InicioScreen() {
                         />
                       </View>
                       <Text style={[styles.postMeta, { color: colors.textMuted }]}>
-                        {post.location_label} • {post.time_label}
+                        {post.park_name || 'Buenos Aires'} • {formatRelativeTimeEs(post.created_at)}
                       </Text>
                     </View>
                   </View>
@@ -577,87 +798,98 @@ export default function InicioScreen() {
                     ]}
                   >
                     <Text style={[styles.neighborText, { color: colors.accentLight }]}>
-                      Amigo
+                      {isMine ? 'Vos' : 'Amigo'}
                     </Text>
                   </Pressable>
                 </View>
 
-                <Text style={[styles.postBody, { color: colors.text }]}>{post.body}</Text>
+                {!!post.caption && (
+                  <Text style={[styles.postBody, { color: colors.text }]}>{post.caption}</Text>
+                )}
 
-                {/* Preview de ruta sobre mapa de Buenos Aires */}
-                <Pressable
-                  onPress={() => router.push('/(tabs)/map')}
-                  style={[styles.mapPreviewBox, { backgroundColor: colors.surfaceLow }]}
-                >
-                  <Image source={postImg} style={styles.mapPreviewImg} />
-                  <View style={styles.mapOverlayDark} />
-                  <View style={styles.routeOverlayBadges}>
-                    <View
-                      style={[
-                        styles.routeBadgePill,
-                        { backgroundColor: 'rgba(20,20,26,0.88)' },
-                      ]}
-                    >
-                      <MaterialCommunityIcons
-                        name="map-marker-path"
-                        size={14}
-                        color={colors.primary}
-                      />
-                      <Text style={styles.routeBadgeText}>{post.route_title}</Text>
+                {/* Media del post (Foto o Video Recap 3D desde Supabase Storage) */}
+                {post.media_url && (
+                  <View style={[styles.mapPreviewBox, { backgroundColor: colors.surfaceLow }]}>
+                    {post.media_type === 'recap_video' ? (
+                      <FeedVideoPreview uri={post.media_url} />
+                    ) : (
+                      <Image source={{ uri: post.media_url }} style={styles.mapPreviewImg} />
+                    )}
+                    <View style={styles.routeOverlayBadges}>
+                      <View
+                        style={[
+                          styles.routeBadgePill,
+                          { backgroundColor: 'rgba(20,20,26,0.88)' },
+                        ]}
+                      >
+                        <MaterialCommunityIcons
+                          name={post.media_type === 'recap_video' ? 'video-3d' : 'map-marker'}
+                          size={14}
+                          color={colors.primary}
+                        />
+                        <Text style={styles.routeBadgeText}>
+                          {post.media_type === 'recap_video'
+                            ? 'Video Recap 3D'
+                            : post.park_name || 'Paseo Chestar'}
+                        </Text>
+                      </View>
+                      {post.walk?.avg_pace && (
+                        <View
+                          style={[
+                            styles.routeBadgePill,
+                            { backgroundColor: 'rgba(20,20,26,0.88)' },
+                          ]}
+                        >
+                          <Text style={[styles.routeBadgeText, { color: colors.accentLight }]}>
+                            {post.walk.avg_pace}
+                          </Text>
+                        </View>
+                      )}
                     </View>
-                    <View
-                      style={[
-                        styles.routeBadgePill,
-                        { backgroundColor: 'rgba(20,20,26,0.88)' },
-                      ]}
-                    >
-                      <Text style={[styles.routeBadgeText, { color: colors.accentLight }]}>
-                        {post.pace_label}
+                  </View>
+                )}
+
+                {/* Métricas del paseo asociado (`walks`) si existe */}
+                {post.walk && (
+                  <View style={[styles.bentoGrid, { backgroundColor: colors.surfaceLow }]}>
+                    <View style={styles.bentoCol}>
+                      <Text style={[styles.bentoLabel, { color: colors.textMuted }]}>
+                        Distancia
+                      </Text>
+                      <Text style={[styles.bentoVal, { color: colors.text }]}>
+                        {post.walk.distance_km.toFixed(2)} km
+                      </Text>
+                    </View>
+                    <View style={styles.bentoCol}>
+                      <Text style={[styles.bentoLabel, { color: colors.textMuted }]}>
+                        Duración
+                      </Text>
+                      <Text style={[styles.bentoVal, { color: colors.text }]}>
+                        {formatDuration(post.walk.duration_seconds)}
+                      </Text>
+                    </View>
+                    <View style={styles.bentoCol}>
+                      <Text style={[styles.bentoLabel, { color: colors.textMuted }]}>
+                        Calorías
+                      </Text>
+                      <Text style={[styles.bentoVal, { color: colors.accentLight }]}>
+                        {post.walk.calories_burned} kcal
                       </Text>
                     </View>
                   </View>
-                </Pressable>
+                )}
 
-                {/* Bento de 3 métricas */}
-                <View style={[styles.bentoGrid, { backgroundColor: colors.surfaceLow }]}>
-                  <View style={styles.bentoCol}>
-                    <Text style={[styles.bentoLabel, { color: colors.textMuted }]}>
-                      Distancia
-                    </Text>
-                    <Text style={[styles.bentoVal, { color: colors.text }]}>
-                      {post.distance_label}
-                    </Text>
-                  </View>
-                  <View style={styles.bentoCol}>
-                    <Text style={[styles.bentoLabel, { color: colors.textMuted }]}>
-                      Duración
-                    </Text>
-                    <Text style={[styles.bentoVal, { color: colors.text }]}>
-                      {post.duration_label}
-                    </Text>
-                  </View>
-                  <View style={styles.bentoCol}>
-                    <Text style={[styles.bentoLabel, { color: colors.textMuted }]}>
-                      Manada
-                    </Text>
-                    <Text style={[styles.bentoVal, { color: colors.accentLight }]}>
-                      {post.friends_crossed_label}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Acciones inferiores */}
+                {/* Acciones inferiores (Likes persistidos en `post_likes`) */}
                 <View style={styles.actionsRow}>
                   <View style={styles.actionsLeft}>
                     <Pressable
-                      onPress={() => toggleSocialPostLike(post.id)}
+                      onPress={() => handleTogglePostLike(post)}
                       style={[
                         styles.actionChip,
                         {
-                          backgroundColor:
-                            post.liked_by_me === 1
-                              ? colors.primaryContainer
-                              : colors.surfaceHigh,
+                          backgroundColor: post.liked_by_me
+                            ? colors.primaryContainer
+                            : colors.surfaceHigh,
                         },
                       ]}
                     >
@@ -682,7 +914,7 @@ export default function InicioScreen() {
                         color={colors.textMuted}
                       />
                       <Text style={[styles.actionChipText, { color: colors.textMuted }]}>
-                        {post.comments_count + extraComments}
+                        {extraComments}
                       </Text>
                     </Pressable>
                   </View>
@@ -702,13 +934,14 @@ export default function InicioScreen() {
             );
           })}
 
-        {/* Tarjetas de Video Recaps 3D reales guardados en SQLite (incluyendo Salguero 319 <-> Av. Córdoba) */}
+        {/* Tarjetas de Video Recaps 3D locales (SQLite) con exportación MP4, Instagram y publicación a Supabase */}
         {(feedFilter === 'all' || feedFilter === 'recaps') &&
           walks.map((w, index) => {
             const isDemo = w.id === DEMO_WALK_ID;
             const likeKey = `walk-${w.id}`;
-            const defaultLikes = isDemo ? 38 : 14 + index * 3;
+            const defaultLikes = isDemo ? 38 : 4 + index;
             const currentLike = walkLikes[likeKey] ?? { count: defaultLikes, liked: false };
+            const isPublishing = publishingWalkId === w.id;
 
             return (
               <View
@@ -743,7 +976,7 @@ export default function InicioScreen() {
                       </Text>
                       <Text style={[styles.postMeta, { color: colors.textMuted }]}>
                         {isDemo
-                          ? `Generado automáticamente · ${DEMO_WALK_TITLE}`
+                          ? `Recorrido 3D listo · ${DEMO_WALK_TITLE}`
                           : `${formatDistance(w.distance_meters)} · ${formatDuration(w.duration_seconds)} · ${w.photo_count} fotos`}
                       </Text>
                     </View>
@@ -768,10 +1001,7 @@ export default function InicioScreen() {
                   style={styles.videoCardBox}
                 >
                   <Image
-                    source={getCommunityDogImage(
-                      activeUser?.id ?? 'user_seba',
-                      activeUser?.dog_photo_uri,
-                    )}
+                    source={getCommunityDogImage(myUserId || 'chester', myPhotoUrl)}
                     style={styles.mapPreviewImg}
                   />
                   <View style={styles.videoPlayBackdrop}>
@@ -814,18 +1044,33 @@ export default function InicioScreen() {
                     </Pressable>
 
                     <Pressable
+                      disabled={isPublishing}
+                      onPress={() => handlePublishLocalWalkToFeed(w)}
+                      style={[styles.actionChip, { backgroundColor: colors.surfaceHigh }]}
+                    >
+                      <MaterialCommunityIcons
+                        name="cloud-upload-outline"
+                        size={16}
+                        color={colors.accentLight}
+                      />
+                      <Text style={[styles.actionChipText, { color: colors.text }]}>
+                        {isPublishing ? 'Publicando…' : 'Publicar'}
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
                       onPress={() =>
                         router.push({ pathname: '/walk/[id]', params: { id: w.id } })
                       }
                       style={[styles.actionChip, { backgroundColor: colors.surfaceHigh }]}
                     >
                       <MaterialCommunityIcons
-                        name="download-outline"
+                        name="video-outline"
                         size={16}
                         color={colors.textMuted}
                       />
                       <Text style={[styles.actionChipText, { color: colors.textMuted }]}>
-                        {w.video_uri ? 'Guardar / Ver' : 'Renderizar 3D'}
+                        {w.video_uri ? 'Ver' : 'Render 3D'}
                       </Text>
                     </Pressable>
                   </View>
@@ -847,7 +1092,7 @@ export default function InicioScreen() {
           })}
       </ScrollView>
 
-      {/* Modal: Tu Manada / Lista de Amigos */}
+      {/* Modal: Tu Manada / Buscador de Amigos en Supabase */}
       <Modal
         visible={friendsModalOpen}
         transparent
@@ -861,22 +1106,40 @@ export default function InicioScreen() {
               {
                 backgroundColor: colors.surface,
                 borderColor: colors.border,
-                maxHeight: '84%',
+                maxHeight: '86%',
               },
             ]}
           >
             <View style={styles.sheetHeader}>
               <View>
                 <Text style={[styles.sheetTitle, { color: colors.text }]}>
-                  Tu Manada · Lista de Amigos
+                  Tu Manada · Amigos en Chestar
                 </Text>
                 <Text style={{ fontSize: 12, color: colors.textMuted }}>
-                  Cuenta activa: {activeUser?.name} & {activeUser?.dog_name}
+                  {bundle?.profile.name || 'Tutor'} ({formatHandle(bundle?.profile.handle ?? '')})
                 </Text>
               </View>
               <Pressable onPress={() => setFriendsModalOpen(false)}>
                 <MaterialCommunityIcons name="close" size={22} color={colors.textMuted} />
               </Pressable>
+            </View>
+
+            {/* Buscador de usuarios en Supabase */}
+            <View
+              style={[
+                styles.searchUsersBar,
+                { backgroundColor: colors.surfaceLow, borderColor: colors.border },
+              ]}
+            >
+              <MaterialCommunityIcons name="magnify" size={18} color={colors.textMuted} />
+              <TextInput
+                value={friendSearchQuery}
+                onChangeText={handleSearchFriends}
+                placeholder="Buscar por nombre, @usuario o perro..."
+                placeholderTextColor={colors.textMuted}
+                autoCapitalize="none"
+                style={[styles.searchUsersInput, { color: colors.text }]}
+              />
             </View>
 
             <ScrollView showsVerticalScrollIndicator={false}>
@@ -895,35 +1158,38 @@ export default function InicioScreen() {
                       ]}
                     >
                       <Image
-                        source={getCommunityDogImage(req.user.id, req.user.dog_photo_uri)}
+                        source={getCommunityDogImage(
+                          req.other.profile.id,
+                          req.other.dog?.photo_url ?? req.other.profile.avatar_url,
+                        )}
                         style={styles.friendRowAvatar}
                       />
                       <View style={{ flex: 1 }}>
                         <Text style={[styles.friendRowTitle, { color: colors.text }]}>
-                          {req.user.name} & {req.user.dog_name}
+                          {req.other.profile.name}
+                          {req.other.dog ? ` & ${req.other.dog.name}` : ''}
                         </Text>
                         <Text style={[styles.friendRowSub, { color: colors.textMuted }]}>
-                          {req.user.dog_breed} · {req.user.location_label}
+                          {formatHandle(req.other.profile.handle)}
                         </Text>
                       </View>
                       <Pressable
-                        onPress={() => acceptFriendship(req.friendshipId)}
+                        onPress={async () => {
+                          await acceptFriendshipCloud(req.friendshipId).catch(() => undefined);
+                          loadData().catch(() => undefined);
+                        }}
                         style={[styles.smallActionBtn, { backgroundColor: colors.primary }]}
                       >
                         <Text style={styles.smallActionBtnText}>Aceptar</Text>
                       </Pressable>
                       <Pressable
-                        onPress={() => rejectFriendship(req.friendshipId)}
-                        style={[
-                          styles.smallActionBtn,
-                          { backgroundColor: colors.surfaceHigh },
-                        ]}
+                        onPress={async () => {
+                          await rejectFriendshipCloud(req.friendshipId).catch(() => undefined);
+                          loadData().catch(() => undefined);
+                        }}
+                        style={[styles.smallActionBtn, { backgroundColor: colors.surfaceHigh }]}
                       >
-                        <MaterialCommunityIcons
-                          name="close"
-                          size={15}
-                          color={colors.textMuted}
-                        />
+                        <MaterialCommunityIcons name="close" size={15} color={colors.textMuted} />
                       </Pressable>
                     </View>
                   ))}
@@ -936,8 +1202,8 @@ export default function InicioScreen() {
                   AMIGOS CONFIRMADOS ({acceptedFriends.length})
                 </Text>
                 {acceptedFriends.length === 0 ? (
-                  <Text style={{ color: colors.textMuted, fontSize: 13, paddingVertical: 8 }}>
-                    Aún no tenés amigos confirmados en esta cuenta.
+                  <Text style={{ color: colors.textMuted, fontSize: 13, paddingVertical: 6 }}>
+                    Todavía no tenés amigos confirmados. Buscá tutores abajo para sumar a tu manada.
                   </Text>
                 ) : (
                   acceptedFriends.map((rel) => (
@@ -949,17 +1215,21 @@ export default function InicioScreen() {
                       ]}
                     >
                       <Image
-                        source={getCommunityDogImage(rel.user.id, rel.user.dog_photo_uri)}
+                        source={getCommunityDogImage(
+                          rel.other.profile.id,
+                          rel.other.dog?.photo_url ?? rel.other.profile.avatar_url,
+                        )}
                         style={styles.friendRowAvatar}
                       />
                       <View style={{ flex: 1 }}>
                         <Text style={[styles.friendRowTitle, { color: colors.text }]}>
-                          {rel.user.name} & {rel.user.dog_name}
+                          {rel.other.profile.name}
+                          {rel.other.dog ? ` & ${rel.other.dog.name}` : ''}
                         </Text>
                         <Text style={[styles.friendRowSub, { color: colors.accentLight }]}>
-                          {rel.user.share_live_location
-                            ? `● En vivo en ${rel.user.location_label}`
-                            : 'Ubicación oculta'}
+                          {rel.other.profile.visibility_in_map
+                            ? `● Visible en Mapa 3D · ${formatHandle(rel.other.profile.handle)}`
+                            : `Ubicación oculta · ${formatHandle(rel.other.profile.handle)}`}
                         </Text>
                       </View>
                       <Pressable
@@ -967,17 +1237,9 @@ export default function InicioScreen() {
                           setFriendsModalOpen(false);
                           router.push('/(tabs)/map');
                         }}
-                        style={[
-                          styles.smallActionBtn,
-                          { backgroundColor: colors.primarySoft },
-                        ]}
+                        style={[styles.smallActionBtn, { backgroundColor: colors.primarySoft }]}
                       >
-                        <Text
-                          style={[
-                            styles.smallActionBtnText,
-                            { color: colors.accentLight },
-                          ]}
-                        >
+                        <Text style={[styles.smallActionBtnText, { color: colors.accentLight }]}>
                           Mapa 3D
                         </Text>
                       </Pressable>
@@ -1001,12 +1263,16 @@ export default function InicioScreen() {
                       ]}
                     >
                       <Image
-                        source={getCommunityDogImage(rel.user.id, rel.user.dog_photo_uri)}
+                        source={getCommunityDogImage(
+                          rel.other.profile.id,
+                          rel.other.dog?.photo_url ?? rel.other.profile.avatar_url,
+                        )}
                         style={styles.friendRowAvatar}
                       />
                       <View style={{ flex: 1 }}>
                         <Text style={[styles.friendRowTitle, { color: colors.text }]}>
-                          {rel.user.name} & {rel.user.dog_name}
+                          {rel.other.profile.name}
+                          {rel.other.dog ? ` & ${rel.other.dog.name}` : ''}
                         </Text>
                         <Text style={[styles.friendRowSub, { color: colors.textMuted }]}>
                           Pendiente de confirmación
@@ -1017,36 +1283,48 @@ export default function InicioScreen() {
                 </View>
               )}
 
-              {/* Otros vecinos para agregar */}
-              {discoverable.length > 0 && (
-                <View style={{ marginBottom: 10 }}>
-                  <Text style={[styles.subHeaderLabel, { color: colors.textMuted }]}>
-                    VECINOS EN TU BARRIO ({discoverable.length})
+              {/* Otros usuarios para agregar */}
+              <View style={{ marginBottom: 10 }}>
+                <Text style={[styles.subHeaderLabel, { color: colors.textMuted }]}>
+                  DESCUBRIR EN CHESTAR ({discoverable.length})
+                </Text>
+                {discoverable.length === 0 ? (
+                  <Text style={{ color: colors.textMuted, fontSize: 13, paddingVertical: 6 }}>
+                    No se encontraron otros tutores con ese criterio.
                   </Text>
-                  {discoverable.map((u) => (
+                ) : (
+                  discoverable.map((u) => (
                     <View
-                      key={u.id}
+                      key={u.profile.id}
                       style={[
                         styles.friendRowItem,
                         { backgroundColor: colors.surfaceLow, borderColor: colors.border },
                       ]}
                     >
                       <Image
-                        source={getCommunityDogImage(u.id, u.dog_photo_uri)}
+                        source={getCommunityDogImage(
+                          u.profile.id,
+                          u.dog?.photo_url ?? u.profile.avatar_url,
+                        )}
                         style={styles.friendRowAvatar}
                       />
                       <View style={{ flex: 1 }}>
                         <Text style={[styles.friendRowTitle, { color: colors.text }]}>
-                          {u.name} & {u.dog_name}
+                          {u.profile.name}
+                          {u.dog ? ` & ${u.dog.name}` : ''}
                         </Text>
                         <Text style={[styles.friendRowSub, { color: colors.textMuted }]}>
-                          {u.dog_breed} · {u.location_label}
+                          {formatHandle(u.profile.handle)}
+                          {u.dog?.breed ? ` · ${u.dog.breed}` : ''}
                         </Text>
                       </View>
                       <Pressable
-                        onPress={() => {
-                          if (activeUser) {
-                            sendFriendRequest(activeUser.id, u.id);
+                        onPress={async () => {
+                          try {
+                            await sendFriendRequestCloud(u.profile.id);
+                            await loadData();
+                          } catch (e) {
+                            Alert.alert('Aviso', e instanceof Error ? e.message : String(e));
                           }
                         }}
                         style={[styles.smallActionBtn, { backgroundColor: colors.primary }]}
@@ -1054,15 +1332,15 @@ export default function InicioScreen() {
                         <Text style={styles.smallActionBtnText}>+ Agregar</Text>
                       </Pressable>
                     </View>
-                  ))}
-                </View>
-              )}
+                  ))
+                )}
+              </View>
             </ScrollView>
           </View>
         </View>
       </Modal>
 
-      {/* Visor de Historias a Pantalla Completa */}
+      {/* Visor de Historias a Pantalla Completa (Foto o Video Recap 3D) */}
       <Modal
         visible={!!activeStory}
         transparent
@@ -1071,28 +1349,24 @@ export default function InicioScreen() {
       >
         {activeStory && (
           <View style={styles.storyModalBg}>
-            <Image
-              source={activeStory.imageSource}
-              style={StyleSheet.absoluteFill}
-              resizeMode="cover"
-            />
+            {activeStory.mediaType === 'recap_video' ? (
+              <StoryVideoPlayer uri={activeStory.mediaUrl} />
+            ) : (
+              <Image
+                source={{ uri: activeStory.mediaUrl }}
+                style={StyleSheet.absoluteFill}
+                resizeMode="cover"
+              />
+            )}
             <View style={styles.storyModalGradient} />
 
             <View style={styles.storyTopBar}>
               <View style={styles.storyProgressTrack}>
-                <View
-                  style={[
-                    styles.storyProgressFill,
-                    { backgroundColor: colors.primary },
-                  ]}
-                />
+                <View style={[styles.storyProgressFill, { backgroundColor: colors.primary }]} />
               </View>
               <View style={styles.storyHeaderRow}>
                 <View style={styles.storyAuthorInfo}>
-                  <Image
-                    source={activeStory.imageSource}
-                    style={styles.storySmallAvatar}
-                  />
+                  <Image source={activeStory.avatarSource} style={styles.storySmallAvatar} />
                   <View>
                     <Text style={styles.storyModalTitle}>
                       {activeStory.dogName} & {activeStory.ownerName}
@@ -1100,10 +1374,7 @@ export default function InicioScreen() {
                     <Text style={styles.storyModalSub}>{activeStory.location}</Text>
                   </View>
                 </View>
-                <Pressable
-                  onPress={() => setActiveStory(null)}
-                  style={styles.storyCloseBtn}
-                >
+                <Pressable onPress={() => setActiveStory(null)} style={styles.storyCloseBtn}>
                   <MaterialCommunityIcons name="close" size={24} color="#FFFFFF" />
                 </Pressable>
               </View>
@@ -1116,9 +1387,7 @@ export default function InicioScreen() {
                   onPress={() => setStoryWaved((w) => !w)}
                   style={[
                     styles.storyWaveBtn,
-                    {
-                      backgroundColor: storyWaved ? colors.success : colors.primary,
-                    },
+                    { backgroundColor: storyWaved ? colors.success : colors.primary },
                   ]}
                 >
                   <MaterialCommunityIcons name="paw" size={18} color="#FFFFFF" />
@@ -1143,7 +1412,7 @@ export default function InicioScreen() {
         )}
       </Modal>
 
-      {/* Modal de Comentarios de la Manada */}
+      {/* Modal de Comentarios */}
       <Modal
         visible={!!commentsModalPost}
         transparent
@@ -1167,24 +1436,17 @@ export default function InicioScreen() {
             </View>
 
             <ScrollView style={{ maxHeight: 240 }}>
-              {(commentsModalPost ? commentsByPost[commentsModalPost] ?? [] : []).map(
-                (c) => (
-                  <View
-                    key={c.id}
-                    style={[
-                      styles.commentItem,
-                      { backgroundColor: colors.surfaceLow },
-                    ]}
-                  >
-                    <Text style={[styles.commentAuthor, { color: colors.accentLight }]}>
-                      {c.author}
-                    </Text>
-                    <Text style={[styles.commentText, { color: colors.text }]}>
-                      {c.text}
-                    </Text>
-                  </View>
-                ),
-              )}
+              {(commentsModalPost ? commentsByPost[commentsModalPost] ?? [] : []).map((c) => (
+                <View
+                  key={c.id}
+                  style={[styles.commentItem, { backgroundColor: colors.surfaceLow }]}
+                >
+                  <Text style={[styles.commentAuthor, { color: colors.accentLight }]}>
+                    {c.author}
+                  </Text>
+                  <Text style={[styles.commentText, { color: colors.text }]}>{c.text}</Text>
+                </View>
+              ))}
             </ScrollView>
 
             <View style={styles.commentInputRow}>
@@ -1226,7 +1488,6 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   greetingTitle: { fontSize: 22, fontWeight: '800', letterSpacing: -0.3 },
-  greetingSub: { fontSize: 13, marginTop: 3 },
   packPillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1246,23 +1507,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   reqCountDotText: { color: '#FFFFFF', fontSize: 10, fontWeight: '900' },
-  dogAvatarWrap: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    borderWidth: 2,
-    position: 'relative',
-  },
-  dogAvatarImg: { width: '100%', height: '100%', borderRadius: 22 },
-  dogAvatarStatus: {
-    position: 'absolute',
-    bottom: -1,
-    right: -1,
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-    borderWidth: 2,
-  },
   friendReqBanner: {
     borderRadius: 20,
     borderWidth: 1.5,
@@ -1271,12 +1515,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   friendReqTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  friendReqAvatar: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    borderWidth: 2,
-  },
+  friendReqAvatar: { width: 46, height: 46, borderRadius: 23, borderWidth: 2 },
   friendReqBadge: { fontSize: 10, fontWeight: '900', letterSpacing: 0.6 },
   friendReqName: { fontSize: 14.5, fontWeight: '800', marginTop: 1 },
   friendReqMeta: { fontSize: 12, marginTop: 1 },
@@ -1307,24 +1546,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     marginBottom: 20,
   },
-  walkCardTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 14,
-  },
-  pendingPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 14,
-  },
-  pendingDot: { width: 7, height: 7, borderRadius: 3.5 },
-  pendingText: { fontSize: 11.5, fontWeight: '700' },
-  etaRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  etaText: { fontSize: 11.5, fontWeight: '600' },
   walkCardBottom: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1371,21 +1592,45 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   storyImg: { width: '100%', height: '100%', borderRadius: 30 },
+  storyLoadingBox: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 30,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   storyBadge: {
     position: 'absolute',
     bottom: 0,
     right: 2,
-    width: 16,
-    height: 16,
-    borderRadius: 8,
+    width: 17,
+    height: 17,
+    borderRadius: 8.5,
     borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
   storyName: { fontSize: 12, fontWeight: '700' },
   storySub: { fontSize: 10.5, marginTop: 1 },
-  filterBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  filterText: { fontSize: 12, fontWeight: '700' },
+  emptyFeedCard: {
+    borderRadius: 20,
+    borderWidth: 1,
+    padding: 20,
+    alignItems: 'center',
+    marginBottom: 16,
+    gap: 8,
+  },
+  emptyFeedTitle: { fontSize: 16, fontWeight: '800' },
+  emptyFeedSub: { fontSize: 13, textAlign: 'center', lineHeight: 19 },
+  emptyFeedBtn: {
+    marginTop: 6,
+    paddingHorizontal: 16,
+    height: 40,
+    borderRadius: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   feedCard: {
     borderRadius: 20,
     padding: 15,
@@ -1405,16 +1650,12 @@ const styles = StyleSheet.create({
   postMeta: { fontSize: 12, marginTop: 1 },
   postBody: { fontSize: 13.5, lineHeight: 19 },
   mapPreviewBox: {
-    height: 168,
+    height: 186,
     borderRadius: 14,
     overflow: 'hidden',
     position: 'relative',
   },
   mapPreviewImg: { width: '100%', height: '100%' },
-  mapOverlayDark: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(10,12,16,0.25)',
-  },
   routeOverlayBadges: {
     position: 'absolute',
     bottom: 8,
@@ -1465,11 +1706,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  neighborBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-  },
+  neighborBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
   neighborText: { fontSize: 10.5, fontWeight: '800' },
   recapIconCircle: {
     width: 40,
@@ -1510,6 +1747,16 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   durationChipText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
+  searchUsersBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    height: 42,
+  },
+  searchUsersInput: { flex: 1, fontSize: 14, fontWeight: '600' },
   subHeaderLabel: {
     fontSize: 11,
     fontWeight: '900',

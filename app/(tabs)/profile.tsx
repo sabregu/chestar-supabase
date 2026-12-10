@@ -3,10 +3,12 @@ import * as ImagePicker from 'expo-image-picker';
 import { router, useFocusEffect } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Image,
   Modal,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Switch,
@@ -17,30 +19,32 @@ import {
 
 import { PawPalsHeader } from '@/components/PawPalsHeader';
 import { getCommunityDogImage } from '@/constants/communityImages';
+import { useAuth } from '@/context/AuthContext';
 import {
-  acceptFriendship,
-  type AvatarStyleId,
-  type ChesterProfileData,
-  type CommunityUser,
-  DEFAULT_CHESTER_PROFILE,
-  type FriendWithRelation,
-  getActiveCommunityUser,
-  getChesterProfile,
   listCompletedWalks,
-  listDiscoverableUsers,
-  listFriendshipsForUser,
-  listReviewsForTargetUser,
-  rejectFriendship,
-  type SocialReviewRow,
-  saveChesterProfile,
-  sendFriendRequest,
   subscribeCommunityChanges,
-  toggleSocialReviewVisibility,
-  updateCommunityUserProfile,
+  type AvatarStyleId,
   type WalkWithStats,
 } from '@/db/database';
-import { apiPatchProfileVisibility } from '@/services/apiContract';
-import { seedTestCommunityIfEmpty } from '@/services/socialSeed';
+import {
+  acceptFriendshipCloud,
+  formatHandle,
+  formatRelativeTimeEs,
+  listDogReviewsCloud,
+  listFriendshipsCloud,
+  listMyCloudWalks,
+  rejectFriendshipCloud,
+  searchUsersCloud,
+  sendFriendRequestCloud,
+  setDogReviewVisibilityCloud,
+  subscribeFriendshipsRealtime,
+  updateMyDog,
+  updateMyProfile,
+  uploadDogAvatar,
+  type DogReviewRecord,
+  type FriendRelation,
+  type ProfileWithDog,
+} from '@/services/socialRepository';
 import { useAppTheme } from '@/theme/ThemeContext';
 import { formatDate, formatDistance } from '@/utils/format';
 
@@ -62,73 +66,62 @@ const AVATAR_STYLE_OPTIONS: Array<{
   subtitle: string;
   icon: React.ComponentProps<typeof MaterialCommunityIcons>['name'];
 }> = [
-  {
-    id: 'clasico',
-    title: 'Clásico',
-    subtitle: 'Sin accesorios',
-    icon: 'paw',
-  },
-  {
-    id: 'bandana',
-    title: 'Bandana',
-    subtitle: 'Pañuelo rojo',
-    icon: 'tshirt-crew',
-  },
-  {
-    id: 'deportivo',
-    title: 'Deportivo',
-    subtitle: 'Arnés reflectante',
-    icon: 'soccer',
-  },
-  {
-    id: 'aventura',
-    title: 'Aventura',
-    subtitle: 'Lentes & capa',
-    icon: 'hiking',
-  },
+  { id: 'clasico', title: 'Clásico', subtitle: 'Sin accesorios', icon: 'paw' },
+  { id: 'bandana', title: 'Bandana', subtitle: 'Pañuelo rojo', icon: 'tshirt-crew' },
+  { id: 'deportivo', title: 'Deportivo', subtitle: 'Arnés reflectante', icon: 'soccer' },
+  { id: 'aventura', title: 'Aventura', subtitle: 'Lentes & capa', icon: 'hiking' },
 ];
 
 export default function PerfilScreen() {
   const { colors } = useAppTheme();
-  const [activeUser, setActiveUser] = useState<CommunityUser | null>(null);
-  const [chesterMeta, setChesterMeta] = useState<ChesterProfileData>(
-    DEFAULT_CHESTER_PROFILE,
-  );
-  const [friendRelations, setFriendRelations] = useState<FriendWithRelation[]>([]);
-  const [discoverable, setDiscoverable] = useState<CommunityUser[]>([]);
-  const [reviews, setReviews] = useState<SocialReviewRow[]>([]);
+  const { bundle, refreshBundle } = useAuth();
+
+  const [friendRelations, setFriendRelations] = useState<FriendRelation[]>([]);
+  const [discoverable, setDiscoverable] = useState<ProfileWithDog[]>([]);
+  const [friendQuery, setFriendQuery] = useState('');
+  const [reviews, setReviews] = useState<DogReviewRecord[]>([]);
   const [walks, setWalks] = useState<WalkWithStats[]>([]);
+  const [cloudWalksCount, setCloudWalksCount] = useState(0);
   const [reviewTab, setReviewTab] = useState<'public' | 'hidden'>('public');
+  const [refreshing, setRefreshing] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [savingBio, setSavingBio] = useState(false);
+  const [savingFicha, setSavingFicha] = useState(false);
 
   // Modales de edición
   const [editBioVisible, setEditBioVisible] = useState(false);
   const [draftBio, setDraftBio] = useState('');
   const [draftTemps, setDraftTemps] = useState<string[]>([]);
-  const [editFichaVisible, setEditFichaVisible] = useState(false);
-  const [draftWeightKg, setDraftWeightKg] = useState('28.5');
-  const [draftMicrochip, setDraftMicrochip] = useState('AR-981020000458129');
-  const [draftVaccines, setDraftVaccines] = useState(true);
-  const [draftEmergencyPhone, setDraftEmergencyPhone] = useState('+54 9 11 5584-9210');
 
-  const loadProfileData = useCallback(async () => {
-    await seedTestCommunityIfEmpty();
-    const [user, savedChester] = await Promise.all([
-      getActiveCommunityUser(),
-      getChesterProfile(),
-    ]);
-    const [revs, relations, disc, completedWalks] = await Promise.all([
-      listReviewsForTargetUser(user.id),
-      listFriendshipsForUser(user.id),
-      listDiscoverableUsers(user.id),
-      listCompletedWalks(),
-    ]);
-    setActiveUser(user);
-    setChesterMeta(savedChester);
-    setReviews(revs);
-    setFriendRelations(relations);
-    setDiscoverable(disc);
-    setWalks(completedWalks);
-  }, []);
+  const [editFichaVisible, setEditFichaVisible] = useState(false);
+  const [draftDogName, setDraftDogName] = useState('');
+  const [draftDogBreed, setDraftDogBreed] = useState('');
+  const [draftDogAge, setDraftDogAge] = useState('');
+  const [draftWeightKg, setDraftWeightKg] = useState('');
+  const [draftHasChip, setDraftHasChip] = useState(false);
+  const [draftMicrochip, setDraftMicrochip] = useState('');
+  const [draftVaccines, setDraftVaccines] = useState(true);
+  const [draftEmergencyPhone, setDraftEmergencyPhone] = useState('');
+
+  const loadProfileData = useCallback(
+    async (queryText: string = friendQuery) => {
+      const freshBundle = (await refreshBundle()) ?? bundle;
+      const dogId = freshBundle?.dog?.id;
+      const [revs, relations, disc, completedWalks, cloudWalks] = await Promise.all([
+        dogId ? listDogReviewsCloud(dogId).catch(() => [] as DogReviewRecord[]) : Promise.resolve([]),
+        listFriendshipsCloud().catch(() => [] as FriendRelation[]),
+        searchUsersCloud(queryText).catch(() => [] as ProfileWithDog[]),
+        listCompletedWalks(),
+        listMyCloudWalks().catch(() => []),
+      ]);
+      setReviews(revs);
+      setFriendRelations(relations);
+      setDiscoverable(disc);
+      setWalks(completedWalks);
+      setCloudWalksCount(cloudWalks.length);
+    },
+    [friendQuery, refreshBundle, bundle],
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -137,14 +130,37 @@ export default function PerfilScreen() {
   );
 
   useEffect(() => {
-    const unsub = subscribeCommunityChanges(() => {
+    return subscribeCommunityChanges(() => {
       loadProfileData().catch(() => undefined);
     });
-    return unsub;
   }, [loadProfileData]);
 
+  useEffect(() => {
+    const userId = bundle?.profile.id;
+    if (!userId) return;
+    return subscribeFriendshipsRealtime(userId, () => {
+      loadProfileData().catch(() => undefined);
+    });
+  }, [bundle?.profile.id, loadProfileData]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await loadProfileData();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleSearchUsers = async (text: string) => {
+    setFriendQuery(text);
+    const res = await searchUsersCloud(text).catch(() => [] as ProfileWithDog[]);
+    setDiscoverable(res);
+  };
+
   const handlePickDogPhoto = async () => {
-    if (!activeUser) return;
+    const dogId = bundle?.dog?.id;
+    if (!dogId || uploadingPhoto) return;
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
@@ -153,57 +169,85 @@ export default function PerfilScreen() {
         quality: 0.85,
       });
       if (!result.canceled && result.assets[0]?.uri) {
-        await updateCommunityUserProfile(activeUser.id, {
-          dog_photo_uri: result.assets[0].uri,
-        });
+        setUploadingPhoto(true);
+        await uploadDogAvatar(dogId, result.assets[0].uri);
+        await refreshBundle();
       }
     } catch (e) {
       Alert.alert(
-        'No se pudo actualizar la foto',
+        'No se pudo subir la foto a avatars',
         e instanceof Error ? e.message : String(e),
       );
+    } finally {
+      setUploadingPhoto(false);
     }
   };
 
   const openEditBioModal = () => {
-    if (!activeUser) return;
-    setDraftBio(activeUser.bio);
-    setDraftTemps(activeUser.attributes);
+    setDraftBio(bundle?.dog?.bio ?? '');
+    setDraftTemps(bundle?.dog?.temperament ?? []);
     setEditBioVisible(true);
   };
 
   const handleSaveBio = async () => {
-    if (!activeUser) return;
-    await updateCommunityUserProfile(activeUser.id, {
-      bio: draftBio.trim() || activeUser.bio,
-      attributes: draftTemps.length > 0 ? draftTemps : ['Amigable'],
-    });
-    setEditBioVisible(false);
+    const dogId = bundle?.dog?.id;
+    if (!dogId || savingBio) return;
+    setSavingBio(true);
+    try {
+      await updateMyDog(dogId, {
+        bio: draftBio.trim(),
+        temperament: draftTemps.length > 0 ? draftTemps : ['Amigable'],
+      });
+      await refreshBundle();
+      setEditBioVisible(false);
+    } catch (e) {
+      Alert.alert('Error al guardar', e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingBio(false);
+    }
   };
 
   const openEditFichaModal = () => {
-    setDraftWeightKg(String(chesterMeta.dogWeightKg ?? 28.5));
-    setDraftMicrochip(chesterMeta.microchipId ?? 'AR-981020000458129');
-    setDraftVaccines(chesterMeta.vaccinesUpToDate ?? true);
-    setDraftEmergencyPhone(chesterMeta.emergencyContactPhone ?? '+54 9 11 5584-9210');
+    setDraftDogName(bundle?.dog?.name ?? '');
+    setDraftDogBreed(bundle?.dog?.breed ?? '');
+    setDraftDogAge(bundle?.dog?.age != null ? String(bundle.dog.age) : '');
+    setDraftWeightKg(bundle?.dog?.weight_kg != null ? String(bundle.dog.weight_kg) : '');
+    setDraftHasChip(Boolean(bundle?.dog?.has_chip));
+    setDraftMicrochip(bundle?.dog?.microchip_id ?? '');
+    setDraftVaccines(Boolean(bundle?.dog?.vaccinated));
+    setDraftEmergencyPhone(bundle?.profile.emergency_contact ?? '');
     setEditFichaVisible(true);
   };
 
   const handleSaveFicha = async () => {
-    const parsedWeight = Number.parseFloat(draftWeightKg.replace(',', '.'));
-    const next: ChesterProfileData = {
-      ...chesterMeta,
-      dogWeightKg:
-        Number.isFinite(parsedWeight) && parsedWeight > 0
-          ? parsedWeight.toFixed(1)
-          : '28.5',
-      microchipId: draftMicrochip.trim() || 'AR-981020000458129',
-      vaccinesUpToDate: draftVaccines,
-      emergencyContactPhone: draftEmergencyPhone.trim() || '+54 9 11 5584-9210',
-    };
-    setChesterMeta(next);
-    await saveChesterProfile(next);
-    setEditFichaVisible(false);
+    const dogId = bundle?.dog?.id;
+    if (!dogId || savingFicha) return;
+    setSavingFicha(true);
+    try {
+      const parsedWeight = Number.parseFloat(draftWeightKg.replace(',', '.'));
+      const parsedAge = Number.parseInt(draftDogAge.trim(), 10);
+      const chipText = draftMicrochip.trim();
+      await Promise.all([
+        updateMyDog(dogId, {
+          name: draftDogName.trim() || bundle?.dog?.name || 'Mi Perro',
+          breed: draftDogBreed.trim() || null,
+          age: Number.isFinite(parsedAge) && parsedAge >= 0 ? parsedAge : null,
+          weight_kg: Number.isFinite(parsedWeight) && parsedWeight > 0 ? parsedWeight : null,
+          vaccinated: draftVaccines,
+          has_chip: draftHasChip || chipText.length > 0,
+          microchip_id: chipText || null,
+        }),
+        updateMyProfile({
+          emergency_contact: draftEmergencyPhone.trim() || null,
+        }),
+      ]);
+      await refreshBundle();
+      setEditFichaVisible(false);
+    } catch (e) {
+      Alert.alert('Error al guardar ficha', e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingFicha(false);
+    }
   };
 
   const toggleDraftTemp = (t: string) => {
@@ -213,29 +257,52 @@ export default function PerfilScreen() {
   };
 
   const handleSelectAvatarStyle = async (styleId: AvatarStyleId) => {
-    if (!activeUser) return;
-    await updateCommunityUserProfile(activeUser.id, { avatar_style: styleId });
+    const dogId = bundle?.dog?.id;
+    if (!dogId) return;
+    try {
+      await updateMyDog(dogId, { avatar_preset: styleId });
+      await refreshBundle();
+    } catch (e) {
+      Alert.alert('Error al cambiar modelo 3D', e instanceof Error ? e.message : String(e));
+    }
   };
 
-  const handleToggleReviewVisibility = async (reviewId: string) => {
-    await toggleSocialReviewVisibility(reviewId);
+  const handleToggleReviewVisibility = async (review: DogReviewRecord) => {
+    const nextVal = !review.is_visible;
+    setReviews((prev) =>
+      prev.map((r) => (r.id === review.id ? { ...r, is_visible: nextVal } : r)),
+    );
+    try {
+      await setDogReviewVisibilityCloud(review.id, nextVal);
+    } catch (e) {
+      Alert.alert('Error al moderar reseña', e instanceof Error ? e.message : String(e));
+      loadProfileData().catch(() => undefined);
+    }
   };
 
   const handleToggleLiveOnMap = async (val: boolean) => {
-    await apiPatchProfileVisibility({ visibility_in_map: val });
+    try {
+      await updateMyProfile({ visibility_in_map: val });
+      await refreshBundle();
+    } catch (e) {
+      Alert.alert('Error de privacidad', e instanceof Error ? e.message : String(e));
+    }
   };
 
-  const dogName = activeUser?.dog_name ?? 'Chester';
-  const dogBreedAge = `${activeUser?.dog_breed ?? 'Golden Retriever'} · ${activeUser?.dog_age_years ?? 3} años`;
-  const dogRating = activeUser?.dog_rating ?? 4.9;
-  const avatarStyle = activeUser?.avatar_style ?? 'bandana';
-  const dogImage = getCommunityDogImage(
-    activeUser?.id ?? 'user_seba',
-    activeUser?.dog_photo_uri,
-  );
+  const profile = bundle?.profile;
+  const dog = bundle?.dog;
+  const dogName = dog?.name ?? 'Mi Perro';
+  const dogBreedAge = `${dog?.breed || 'Mestizo'}${dog?.age != null ? ` · ${dog.age} años` : ''}`;
+  const avgRating =
+    reviews.length > 0
+      ? reviews.reduce((acc, r) => acc + r.rating, 0) / reviews.length
+      : 5.0;
+  const avatarStyle: AvatarStyleId = dog?.avatar_preset ?? 'bandana';
+  const dogPhotoUrl = dog?.photo_url ?? profile?.avatar_url ?? undefined;
+  const dogImage = getCommunityDogImage(profile?.id ?? 'chester', dogPhotoUrl);
 
-  const publicReviews = reviews.filter((r) => r.is_public === 1);
-  const hiddenReviews = reviews.filter((r) => r.is_public === 0);
+  const publicReviews = reviews.filter((r) => r.is_visible);
+  const hiddenReviews = reviews.filter((r) => !r.is_visible);
   const displayedReviews = reviewTab === 'public' ? publicReviews : hiddenReviews;
 
   const incomingRequests = friendRelations.filter((r) => r.direction === 'incoming');
@@ -244,21 +311,34 @@ export default function PerfilScreen() {
 
   const activeStyleMeta =
     AVATAR_STYLE_OPTIONS.find((o) => o.id === avatarStyle) ?? AVATAR_STYLE_OPTIONS[1];
-  const totalWalksCount = 33 + walks.length;
-  const weightKg = chesterMeta.dogWeightKg ?? 28.5;
-  const vaccinesUpToDate = chesterMeta.vaccinesUpToDate ?? true;
-  const microchipId = chesterMeta.microchipId ?? 'AR-981020000458129';
-  const emergencyPhone = chesterMeta.emergencyContactPhone ?? '+54 9 11 5584-9210';
+  const totalWalksCount = Math.max(walks.length, cloudWalksCount);
+  const weightLabel = dog?.weight_kg != null ? `${dog.weight_kg} kg` : 'Sin definir';
+  const vaccinesUpToDate = Boolean(dog?.vaccinated);
+  const hasChip = Boolean(dog?.has_chip);
+  const microchipId = dog?.microchip_id || (hasChip ? 'Registrado' : 'Sin microchip');
+  const emergencyPhone = profile?.emergency_contact || 'Sin definir';
+  const liveOnMap = profile?.visibility_in_map ?? true;
 
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
       <PawPalsHeader
         title="Chestar"
-        avatarUri={activeUser?.dog_photo_uri || undefined}
+        avatarUri={dogPhotoUrl}
         onSearchPress={() => router.push('/(tabs)/map')}
       />
 
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={styles.scroll}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+          />
+        }
+      >
         {/* 1. Cabecera del Perro Activo */}
         <View
           style={[
@@ -274,22 +354,20 @@ export default function PerfilScreen() {
                 onPress={handlePickDogPhoto}
                 style={[styles.cameraBadge, { backgroundColor: colors.primary }]}
               >
-                <MaterialCommunityIcons name="camera" size={16} color="#FFFFFF" />
+                {uploadingPhoto ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <MaterialCommunityIcons name="camera" size={16} color="#FFFFFF" />
+                )}
               </Pressable>
             </View>
 
             <View style={{ flex: 1 }}>
               <View style={styles.dogNameRow}>
                 <Text style={[styles.dogName, { color: colors.text }]}>{dogName}</Text>
-                <MaterialCommunityIcons
-                  name="check-decagram"
-                  size={20}
-                  color={colors.primary}
-                />
+                <MaterialCommunityIcons name="check-decagram" size={20} color={colors.primary} />
               </View>
-              <Text style={[styles.dogBreed, { color: colors.textMuted }]}>
-                {dogBreedAge}
-              </Text>
+              <Text style={[styles.dogBreed, { color: colors.textMuted }]}>{dogBreedAge}</Text>
               <Text
                 style={{
                   fontSize: 11.5,
@@ -298,31 +376,21 @@ export default function PerfilScreen() {
                   marginTop: 2,
                 }}
               >
-                Tutor/a: {activeUser?.name ?? 'Sebastián'} ({activeUser?.handle ?? '@seba_abregu'})
+                Tutor/a: {profile?.name || 'Tutor'} ({formatHandle(profile?.handle ?? '')})
               </Text>
 
               <View style={styles.metricsRow}>
-                <View
-                  style={[
-                    styles.metricChip,
-                    { backgroundColor: colors.surfaceHigh },
-                  ]}
-                >
+                <View style={[styles.metricChip, { backgroundColor: colors.surfaceHigh }]}>
                   <Text style={{ fontSize: 12 }}>🐾</Text>
                   <Text style={[styles.metricChipText, { color: colors.text }]}>
                     {totalWalksCount} paseos
                   </Text>
                 </View>
 
-                <View
-                  style={[
-                    styles.metricChip,
-                    { backgroundColor: colors.surfaceHigh },
-                  ]}
-                >
+                <View style={[styles.metricChip, { backgroundColor: colors.surfaceHigh }]}>
                   <Text style={{ color: '#FBBF24', fontSize: 13 }}>★</Text>
                   <Text style={[styles.metricChipText, { color: colors.text }]}>
-                    {dogRating.toFixed(1)}
+                    {avgRating.toFixed(1)}
                   </Text>
                   <Text style={[styles.metricCountSub, { color: colors.textMuted }]}>
                     ({reviews.length} reseñas)
@@ -340,26 +408,20 @@ export default function PerfilScreen() {
               <View
                 style={[
                   styles.greenDot,
-                  {
-                    backgroundColor: activeUser?.share_live_location
-                      ? colors.success
-                      : colors.textMuted,
-                  },
+                  { backgroundColor: liveOnMap ? colors.success : colors.textMuted },
                 ]}
               />
               <Text style={[styles.statusStripText, { color: colors.text }]}>
-                {activeUser?.share_live_location
-                  ? 'En vivo para amigos confirmados'
-                  : 'Ubicación en modo privado'}
+                {liveOnMap ? 'Visible en vivo para amigos confirmados' : 'Ubicación en modo privado'}
               </Text>
             </View>
             <Text style={[styles.statusLocationText, { color: colors.accentLight }]}>
-              {activeUser?.location_label ?? 'Almagro'}
+              Mapa 3D
             </Text>
           </Pressable>
         </View>
 
-        {/* 1B. Ficha Pública Canina (Raza, Edad, Peso, Vacunas al día, Chip) */}
+        {/* 1B. Ficha Canina & Salud (Sincronizada con `dogs` y `profiles.emergency_contact`) */}
         <View
           style={[
             styles.card,
@@ -382,11 +444,7 @@ export default function PerfilScreen() {
               onPress={openEditFichaModal}
               style={[styles.editCircleBtn, { backgroundColor: colors.surfaceHigh }]}
             >
-              <MaterialCommunityIcons
-                name="pencil-outline"
-                size={16}
-                color={colors.textMuted}
-              />
+              <MaterialCommunityIcons name="pencil-outline" size={16} color={colors.textMuted} />
             </Pressable>
           </View>
 
@@ -401,7 +459,7 @@ export default function PerfilScreen() {
                 EDAD & PESO
               </Text>
               <Text style={[styles.healthSpecValue, { color: colors.text }]}>
-                {activeUser?.dog_age_years ?? 3} años · {weightKg} kg
+                {dog?.age != null ? `${dog.age} años` : '--'} · {weightLabel}
               </Text>
             </View>
 
@@ -438,11 +496,7 @@ export default function PerfilScreen() {
               ]}
             >
               <View style={styles.chipRowLeft}>
-                <MaterialCommunityIcons
-                  name="chip"
-                  size={18}
-                  color={colors.accentLight}
-                />
+                <MaterialCommunityIcons name="chip" size={18} color={colors.accentLight} />
                 <View>
                   <Text style={[styles.healthSpecLabel, { color: colors.textMuted }]}>
                     MICROCHIP IDENTIFICADOR
@@ -455,11 +509,18 @@ export default function PerfilScreen() {
               <View
                 style={[
                   styles.verifiedChipPill,
-                  { backgroundColor: colors.primaryContainer },
+                  {
+                    backgroundColor: hasChip ? colors.primaryContainer : colors.surfaceHigh,
+                  },
                 ]}
               >
-                <Text style={[styles.verifiedChipText, { color: colors.accentLight }]}>
-                  Verificado
+                <Text
+                  style={[
+                    styles.verifiedChipText,
+                    { color: hasChip ? colors.accentLight : colors.textMuted },
+                  ]}
+                >
+                  {hasChip ? 'Con chip' : 'Sin chip'}
                 </Text>
               </View>
             </View>
@@ -475,11 +536,7 @@ export default function PerfilScreen() {
         >
           <View style={styles.cardHeaderRow}>
             <View style={styles.cardTitleGroup}>
-              <MaterialCommunityIcons
-                name="head-heart-outline"
-                size={20}
-                color={colors.primary}
-              />
+              <MaterialCommunityIcons name="head-heart-outline" size={20} color={colors.primary} />
               <Text style={[styles.cardTitle, { color: colors.text }]}>
                 Bio & Temperamento
               </Text>
@@ -489,33 +546,21 @@ export default function PerfilScreen() {
               onPress={openEditBioModal}
               style={[styles.editCircleBtn, { backgroundColor: colors.surfaceHigh }]}
             >
-              <MaterialCommunityIcons
-                name="pencil-outline"
-                size={16}
-                color={colors.textMuted}
-              />
+              <MaterialCommunityIcons name="pencil-outline" size={16} color={colors.textMuted} />
             </Pressable>
           </View>
 
           <Text style={[styles.bioText, { color: colors.textMuted }]}>
-            “{activeUser?.bio}”
+            {dog?.bio ? `“${dog.bio}”` : 'Tocá el lápiz para agregar una bio de tu perro.'}
           </Text>
 
           <View style={styles.tempChipsWrap}>
-            {(activeUser?.attributes ?? []).map((temp, idx) => {
-              const dotColors = [
-                colors.primary,
-                colors.accentLight,
-                '#E1C0A7',
-                colors.success,
-              ];
+            {(dog?.temperament ?? []).map((temp, idx) => {
+              const dotColors = [colors.primary, colors.accentLight, '#E1C0A7', colors.success];
               return (
                 <View
                   key={temp}
-                  style={[
-                    styles.tempPill,
-                    { backgroundColor: colors.surfaceHigh },
-                  ]}
+                  style={[styles.tempPill, { backgroundColor: colors.surfaceHigh }]}
                 >
                   <View
                     style={[
@@ -523,16 +568,14 @@ export default function PerfilScreen() {
                       { backgroundColor: dotColors[idx % dotColors.length] },
                     ]}
                   />
-                  <Text style={[styles.tempPillText, { color: colors.text }]}>
-                    {temp}
-                  </Text>
+                  <Text style={[styles.tempPillText, { color: colors.text }]}>{temp}</Text>
                 </View>
               );
             })}
           </View>
         </View>
 
-        {/* 3. Tu Manada / Lista de Amigos (accepted + pending) */}
+        {/* 3. Tu Manada — Buscador y Gestión de Amigos (`friendships`) */}
         <View
           style={[
             styles.card,
@@ -551,20 +594,33 @@ export default function PerfilScreen() {
               </Text>
             </View>
             {incomingRequests.length > 0 && (
-              <View
-                style={[
-                  styles.liveMapBadge,
-                  { backgroundColor: colors.primaryContainer },
-                ]}
-              >
+              <View style={[styles.liveMapBadge, { backgroundColor: colors.primaryContainer }]}>
                 <Text style={[styles.liveMapBadgeText, { color: colors.accentLight }]}>
-                  {incomingRequests.length} solicitud pendiente
+                  {incomingRequests.length} pendiente
                 </Text>
               </View>
             )}
           </View>
 
-          {/* Solicitudes recibidas (pending incoming) */}
+          {/* Buscador de usuarios en Supabase (`profiles` + `dogs`) */}
+          <View
+            style={[
+              styles.searchUsersBar,
+              { backgroundColor: colors.surfaceLow, borderColor: colors.border },
+            ]}
+          >
+            <MaterialCommunityIcons name="magnify" size={18} color={colors.textMuted} />
+            <TextInput
+              value={friendQuery}
+              onChangeText={handleSearchUsers}
+              placeholder="Buscar tutores por nombre, @usuario o perro..."
+              placeholderTextColor={colors.textMuted}
+              autoCapitalize="none"
+              style={[styles.searchUsersInput, { color: colors.text }]}
+            />
+          </View>
+
+          {/* Solicitudes recibidas */}
           {incomingRequests.map((req) => (
             <View
               key={req.friendshipId}
@@ -578,35 +634,38 @@ export default function PerfilScreen() {
               ]}
             >
               <Image
-                source={getCommunityDogImage(req.user.id, req.user.dog_photo_uri)}
+                source={getCommunityDogImage(
+                  req.other.profile.id,
+                  req.other.dog?.photo_url ?? req.other.profile.avatar_url,
+                )}
                 style={styles.friendAvatar}
               />
               <View style={{ flex: 1 }}>
                 <Text style={[styles.friendTitle, { color: colors.text }]}>
-                  {req.user.name} & {req.user.dog_name}
+                  {req.other.profile.name}
+                  {req.other.dog ? ` & ${req.other.dog.name}` : ''}
                 </Text>
                 <Text style={[styles.friendMeta, { color: colors.accentLight }]}>
-                  Solicitud recibida · {req.user.dog_breed} ({req.user.location_label})
+                  Solicitud recibida · {formatHandle(req.other.profile.handle)}
                 </Text>
               </View>
               <Pressable
-                onPress={() => acceptFriendship(req.friendshipId)}
+                onPress={async () => {
+                  await acceptFriendshipCloud(req.friendshipId).catch(() => undefined);
+                  loadProfileData().catch(() => undefined);
+                }}
                 style={[styles.friendBtn, { backgroundColor: colors.primary }]}
               >
                 <Text style={styles.friendBtnText}>Aceptar</Text>
               </Pressable>
               <Pressable
-                onPress={() => rejectFriendship(req.friendshipId)}
-                style={[
-                  styles.friendBtn,
-                  { backgroundColor: colors.surfaceHigh },
-                ]}
+                onPress={async () => {
+                  await rejectFriendshipCloud(req.friendshipId).catch(() => undefined);
+                  loadProfileData().catch(() => undefined);
+                }}
+                style={[styles.friendBtn, { backgroundColor: colors.surfaceHigh }]}
               >
-                <MaterialCommunityIcons
-                  name="close"
-                  size={15}
-                  color={colors.textMuted}
-                />
+                <MaterialCommunityIcons name="close" size={15} color={colors.textMuted} />
               </Pressable>
             </View>
           ))}
@@ -625,27 +684,27 @@ export default function PerfilScreen() {
               ]}
             >
               <Image
-                source={getCommunityDogImage(rel.user.id, rel.user.dog_photo_uri)}
+                source={getCommunityDogImage(
+                  rel.other.profile.id,
+                  rel.other.dog?.photo_url ?? rel.other.profile.avatar_url,
+                )}
                 style={styles.friendAvatar}
               />
               <View style={{ flex: 1 }}>
                 <Text style={[styles.friendTitle, { color: colors.text }]}>
-                  {rel.user.name} & {rel.user.dog_name}
+                  {rel.other.profile.name}
+                  {rel.other.dog ? ` & ${rel.other.dog.name}` : ''}
                 </Text>
                 <Text style={[styles.friendMeta, { color: colors.textMuted }]}>
-                  {rel.user.dog_breed} · {rel.user.location_label}
+                  {formatHandle(rel.other.profile.handle)}
+                  {rel.other.dog?.breed ? ` · ${rel.other.dog.breed}` : ''}
                 </Text>
               </View>
               <Pressable
                 onPress={() => router.push('/(tabs)/map')}
-                style={[
-                  styles.friendBtn,
-                  { backgroundColor: colors.primarySoft },
-                ]}
+                style={[styles.friendBtn, { backgroundColor: colors.primarySoft }]}
               >
-                <Text style={[styles.friendBtnText, { color: colors.accentLight }]}>
-                  Ver en 3D
-                </Text>
+                <Text style={[styles.friendBtnText, { color: colors.accentLight }]}>Ver en 3D</Text>
               </Pressable>
             </View>
           ))}
@@ -664,12 +723,16 @@ export default function PerfilScreen() {
               ]}
             >
               <Image
-                source={getCommunityDogImage(rel.user.id, rel.user.dog_photo_uri)}
+                source={getCommunityDogImage(
+                  rel.other.profile.id,
+                  rel.other.dog?.photo_url ?? rel.other.profile.avatar_url,
+                )}
                 style={styles.friendAvatar}
               />
               <View style={{ flex: 1 }}>
                 <Text style={[styles.friendTitle, { color: colors.text }]}>
-                  {rel.user.name} & {rel.user.dog_name}
+                  {rel.other.profile.name}
+                  {rel.other.dog ? ` & ${rel.other.dog.name}` : ''}
                 </Text>
                 <Text style={[styles.friendMeta, { color: colors.textMuted }]}>
                   Solicitud enviada · Pendiente
@@ -678,10 +741,10 @@ export default function PerfilScreen() {
             </View>
           ))}
 
-          {/* Vecinos sugeridos */}
-          {discoverable.map((u) => (
+          {/* Resultados del buscador / usuarios sugeridos */}
+          {discoverable.slice(0, 6).map((u) => (
             <View
-              key={u.id}
+              key={u.profile.id}
               style={[
                 styles.friendCardRow,
                 {
@@ -692,19 +755,31 @@ export default function PerfilScreen() {
               ]}
             >
               <Image
-                source={getCommunityDogImage(u.id, u.dog_photo_uri)}
+                source={getCommunityDogImage(
+                  u.profile.id,
+                  u.dog?.photo_url ?? u.profile.avatar_url,
+                )}
                 style={styles.friendAvatar}
               />
               <View style={{ flex: 1 }}>
                 <Text style={[styles.friendTitle, { color: colors.text }]}>
-                  {u.name} & {u.dog_name}
+                  {u.profile.name}
+                  {u.dog ? ` & ${u.dog.name}` : ''}
                 </Text>
                 <Text style={[styles.friendMeta, { color: colors.textMuted }]}>
-                  Sugerencia en {u.location_label}
+                  {formatHandle(u.profile.handle)}
+                  {u.dog?.breed ? ` · ${u.dog.breed}` : ''}
                 </Text>
               </View>
               <Pressable
-                onPress={() => activeUser && sendFriendRequest(activeUser.id, u.id)}
+                onPress={async () => {
+                  try {
+                    await sendFriendRequestCloud(u.profile.id);
+                    await loadProfileData();
+                  } catch (e) {
+                    Alert.alert('Aviso', e instanceof Error ? e.message : String(e));
+                  }
+                }}
                 style={[styles.friendBtn, { backgroundColor: colors.primary }]}
               >
                 <Text style={styles.friendBtnText}>+ Agregar</Text>
@@ -713,7 +788,7 @@ export default function PerfilScreen() {
           ))}
         </View>
 
-        {/* 4. Avatar en Mapa 3D */}
+        {/* 4. Avatar en Mapa 3D (`dogs.avatar_preset`) */}
         <View
           style={[
             styles.card,
@@ -723,69 +798,46 @@ export default function PerfilScreen() {
           <View style={styles.cardHeaderRow}>
             <View style={{ flex: 1 }}>
               <View style={styles.cardTitleGroup}>
-                <MaterialCommunityIcons
-                  name="cube-scan"
-                  size={20}
-                  color={colors.primary}
-                />
+                <MaterialCommunityIcons name="cube-scan" size={20} color={colors.primary} />
                 <Text style={[styles.cardTitle, { color: colors.text }]}>
                   Avatar en Mapa 3D
                 </Text>
               </View>
               <Text style={[styles.cardSub, { color: colors.textMuted }]}>
-                Traje visual visible en las rondas en vivo y Video Recaps
+                Modelo .glb sincronizado en Supabase y Video Recaps 3D
               </Text>
             </View>
-
-            <View
-              style={[
-                styles.liveMapBadge,
-                { backgroundColor: colors.primaryContainer },
-              ]}
-            >
-              <View
-                style={[styles.tempDot, { backgroundColor: colors.primary }]}
-              />
+            <View style={[styles.liveMapBadge, { backgroundColor: colors.primaryContainer }]}>
               <Text style={[styles.liveMapBadgeText, { color: colors.accentLight }]}>
-                En vivo en mapa
+                {activeStyleMeta.title}
               </Text>
             </View>
           </View>
 
-          <View
-            style={[
-              styles.avatarPreviewBox,
-              { backgroundColor: colors.surfaceLow },
-            ]}
-          >
-            <View
-              style={[
-                styles.avatarPreviewThumb,
-                { backgroundColor: colors.surfaceHighest },
-              ]}
-            >
+          <View style={[styles.avatarPreviewBox, { backgroundColor: colors.surfaceLow }]}>
+            <View style={styles.avatarPreviewThumb}>
               <Image source={dogImage} style={styles.avatarPreviewImg} />
             </View>
             <View style={{ flex: 1 }}>
               <View style={styles.previewTitleRow}>
-                <Text style={[styles.previewTitle, { color: colors.text }]}>
-                  {dogName} · {activeStyleMeta.title} + Humano 3D
-                </Text>
                 <MaterialCommunityIcons
-                  name="check-circle"
+                  name={activeStyleMeta.icon}
                   size={16}
-                  color={colors.accentLight}
+                  color={colors.primary}
                 />
+                <Text style={[styles.previewTitle, { color: colors.text }]}>
+                  {dogName} · Estilo {activeStyleMeta.title}
+                </Text>
               </View>
               <Text style={[styles.previewDesc, { color: colors.textMuted }]}>
-                Modelos 3D animados .glb (Chester + persona_final.glb a la par) activos en Buenos Aires.
+                Tus amigos verán este avatar 3D en tiempo real cuando estés activo en el mapa.
               </Text>
             </View>
           </View>
 
           <View style={styles.avatarGrid}>
             {AVATAR_STYLE_OPTIONS.map((opt) => {
-              const selected = avatarStyle === opt.id;
+              const active = avatarStyle === opt.id;
               return (
                 <Pressable
                   key={opt.id}
@@ -793,50 +845,34 @@ export default function PerfilScreen() {
                   style={[
                     styles.avatarOptionBtn,
                     {
-                      backgroundColor: selected
-                        ? colors.primaryContainer
-                        : colors.surfaceHigh,
-                      borderColor: selected ? colors.primary : colors.border,
+                      backgroundColor: active ? colors.primaryContainer : colors.surfaceLow,
+                      borderColor: active ? colors.primary : colors.border,
                     },
                   ]}
                 >
                   <View
                     style={[
                       styles.avatarOptionIcon,
-                      {
-                        backgroundColor: selected
-                          ? colors.primary
-                          : colors.surfaceLow,
-                      },
+                      { backgroundColor: active ? colors.primary : colors.surfaceHigh },
                     ]}
                   >
                     <MaterialCommunityIcons
                       name={opt.icon}
                       size={16}
-                      color={selected ? '#FFFFFF' : colors.textMuted}
+                      color={active ? '#FFFFFF' : colors.accentLight}
                     />
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text
-                      numberOfLines={1}
                       style={[
                         styles.avatarOptionTitle,
-                        { color: colors.text, fontWeight: selected ? '800' : '700' },
+                        { color: colors.text, fontWeight: active ? '800' : '700' },
                       ]}
                     >
                       {opt.title}
                     </Text>
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        styles.avatarOptionSub,
-                        {
-                          color: selected ? colors.accentLight : colors.textMuted,
-                          fontWeight: selected ? '700' : '500',
-                        },
-                      ]}
-                    >
-                      {selected ? 'Activo' : opt.subtitle}
+                    <Text style={[styles.avatarOptionSub, { color: colors.textMuted }]}>
+                      {opt.subtitle}
                     </Text>
                   </View>
                 </Pressable>
@@ -845,7 +881,7 @@ export default function PerfilScreen() {
           </View>
         </View>
 
-        {/* 5. Moderación de Reseñas (SQLite social_reviews) */}
+        {/* 5. Reseñas Moderables (`dog_reviews.is_visible`) */}
         <View
           style={[
             styles.card,
@@ -854,41 +890,29 @@ export default function PerfilScreen() {
         >
           <View style={styles.cardHeaderRow}>
             <View style={styles.cardTitleGroup}>
-              <MaterialCommunityIcons
-                name="message-star-outline"
-                size={20}
-                color={colors.primary}
-              />
+              <MaterialCommunityIcons name="star-circle-outline" size={20} color="#FBBF24" />
               <Text style={[styles.cardTitle, { color: colors.text }]}>
-                Moderación de Reseñas de {dogName}
+                Reseñas de {dogName}
               </Text>
             </View>
             <Text style={[styles.controlLabel, { color: colors.textMuted }]}>
-              Control del tutor
+              Moderable por vos
             </Text>
           </View>
 
-          <View
-            style={[
-              styles.reviewTabsBar,
-              { backgroundColor: colors.surfaceLow },
-            ]}
-          >
+          <View style={[styles.reviewTabsBar, { backgroundColor: colors.surfaceLow }]}>
             <Pressable
               onPress={() => setReviewTab('public')}
               style={[
                 styles.reviewTabBtn,
-                reviewTab === 'public' && {
-                  backgroundColor: colors.surfaceHigh,
-                },
+                reviewTab === 'public' && { backgroundColor: colors.surfaceHigh },
               ]}
             >
               <Text
                 style={[
                   styles.reviewTabText,
                   {
-                    color:
-                      reviewTab === 'public' ? colors.text : colors.textMuted,
+                    color: reviewTab === 'public' ? colors.text : colors.textMuted,
                     fontWeight: reviewTab === 'public' ? '800' : '600',
                   },
                 ]}
@@ -901,17 +925,14 @@ export default function PerfilScreen() {
               onPress={() => setReviewTab('hidden')}
               style={[
                 styles.reviewTabBtn,
-                reviewTab === 'hidden' && {
-                  backgroundColor: colors.surfaceHigh,
-                },
+                reviewTab === 'hidden' && { backgroundColor: colors.surfaceHigh },
               ]}
             >
               <Text
                 style={[
                   styles.reviewTabText,
                   {
-                    color:
-                      reviewTab === 'hidden' ? colors.text : colors.textMuted,
+                    color: reviewTab === 'hidden' ? colors.text : colors.textMuted,
                     fontWeight: reviewTab === 'hidden' ? '800' : '600',
                   },
                 ]}
@@ -923,72 +944,69 @@ export default function PerfilScreen() {
 
           {displayedReviews.length === 0 ? (
             <Text style={[styles.emptyReviews, { color: colors.textMuted }]}>
-              No hay reseñas en esta pestaña. Usá el switch de cada reseña para
-              mostrarla u ocultarla del perfil público de {dogName}.
+              No hay reseñas en esta pestaña. Cuando otros tutores califiquen a {dogName}, vas a
+              poder mostrarlas u ocultarlas desde acá.
             </Text>
           ) : (
             displayedReviews.map((rev) => {
-              const isPublic = rev.is_public === 1;
+              const reviewerName = rev.reviewer
+                ? `${rev.reviewer.profile.name}${rev.reviewer.dog ? ` & ${rev.reviewer.dog.name}` : ''}`
+                : 'Tutor de Chestar';
               return (
                 <View
                   key={rev.id}
-                  style={[
-                    styles.reviewItem,
-                    { backgroundColor: colors.surfaceLow },
-                  ]}
+                  style={[styles.reviewItem, { backgroundColor: colors.surfaceLow }]}
                 >
                   <View style={styles.reviewTop}>
                     <View style={styles.reviewAuthorRow}>
                       <Image
-                        source={getCommunityDogImage(rev.author_user_id)}
+                        source={getCommunityDogImage(
+                          rev.reviewer_id,
+                          rev.reviewer?.dog?.photo_url ?? rev.reviewer?.profile.avatar_url,
+                        )}
                         style={styles.reviewAvatar}
                       />
                       <View>
                         <Text style={[styles.reviewAuthor, { color: colors.text }]}>
-                          {rev.author_label}
+                          {reviewerName}
                         </Text>
                         <View style={styles.starsRow}>
-                          <Text style={styles.starsText}>
-                            {'★'.repeat(rev.rating)}
-                          </Text>
-                          <Text
-                            style={[styles.reviewDate, { color: colors.textMuted }]}
-                          >
-                            · {rev.date_label}
+                          <Text style={styles.starsText}>{'★'.repeat(rev.rating)}</Text>
+                          <Text style={[styles.reviewDate, { color: colors.textMuted }]}>
+                            · {formatRelativeTimeEs(rev.created_at)}
                           </Text>
                         </View>
                       </View>
                     </View>
 
                     <Switch
-                      value={isPublic}
-                      onValueChange={() => handleToggleReviewVisibility(rev.id)}
-                      trackColor={{
-                        false: colors.surfaceHighest,
-                        true: colors.primary,
-                      }}
+                      value={rev.is_visible}
+                      onValueChange={() => handleToggleReviewVisibility(rev)}
+                      trackColor={{ false: colors.surfaceHighest, true: colors.primary }}
                       thumbColor="#FFFFFF"
                     />
                   </View>
 
-                  <Text style={[styles.reviewComment, { color: colors.textMuted }]}>
-                    “{rev.comment}”
-                  </Text>
+                  {!!rev.comment && (
+                    <Text style={[styles.reviewComment, { color: colors.textMuted }]}>
+                      “{rev.comment}”
+                    </Text>
+                  )}
 
                   <View style={styles.reviewFooter}>
                     <View style={styles.visibilityStatus}>
                       <MaterialCommunityIcons
-                        name={isPublic ? 'eye-outline' : 'eye-off-outline'}
+                        name={rev.is_visible ? 'eye-outline' : 'eye-off-outline'}
                         size={14}
-                        color={isPublic ? colors.success : colors.warning}
+                        color={rev.is_visible ? colors.success : colors.warning}
                       />
                       <Text
                         style={[
                           styles.visibilityText,
-                          { color: isPublic ? colors.success : colors.warning },
+                          { color: rev.is_visible ? colors.success : colors.warning },
                         ]}
                       >
-                        {isPublic
+                        {rev.is_visible
                           ? 'Visible en perfil público'
                           : 'Oculta en perfil público'}
                       </Text>
@@ -1000,7 +1018,7 @@ export default function PerfilScreen() {
           )}
         </View>
 
-        {/* 6. Historial Rápido de Paseos Reales & Recaps 3D en SQLite */}
+        {/* 6. Historial Rápido de Paseos & Recaps 3D */}
         {walks.length > 0 && (
           <View
             style={[
@@ -1010,11 +1028,7 @@ export default function PerfilScreen() {
           >
             <View style={styles.cardHeaderRow}>
               <View style={styles.cardTitleGroup}>
-                <MaterialCommunityIcons
-                  name="movie-open-play-outline"
-                  size={20}
-                  color={colors.primary}
-                />
+                <MaterialCommunityIcons name="video-3d" size={20} color={colors.primary} />
                 <Text style={[styles.cardTitle, { color: colors.text }]}>
                   Mis Paseos & Video Recaps 3D ({walks.length})
                 </Text>
@@ -1024,64 +1038,35 @@ export default function PerfilScreen() {
             {walks.slice(0, 4).map((w) => (
               <Pressable
                 key={w.id}
-                onPress={() =>
-                  router.push({ pathname: '/walk/[id]', params: { id: w.id } })
-                }
-                style={[
-                  styles.walkHistoryRow,
-                  { backgroundColor: colors.surfaceLow },
-                ]}
+                onPress={() => router.push({ pathname: '/walk/[id]', params: { id: w.id } })}
+                style={[styles.walkHistoryRow, { backgroundColor: colors.surfaceLow }]}
               >
                 <View
-                  style={[
-                    styles.walkHistoryIcon,
-                    { backgroundColor: colors.primaryContainer },
-                  ]}
+                  style={[styles.walkHistoryIcon, { backgroundColor: colors.primaryContainer }]}
                 >
-                  <MaterialCommunityIcons
-                    name="map-marker-path"
-                    size={18}
-                    color={colors.primary}
-                  />
+                  <MaterialCommunityIcons name="map-marker-path" size={18} color={colors.primary} />
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.walkHistoryDate, { color: colors.text }]}>
                     {formatDate(w.started_at)}
                   </Text>
-                  <Text
-                    style={[styles.walkHistoryMeta, { color: colors.textMuted }]}
-                  >
+                  <Text style={[styles.walkHistoryMeta, { color: colors.textMuted }]}>
                     {formatDistance(w.distance_meters)} · {w.photo_count} fotos
                   </Text>
                 </View>
-                <MaterialCommunityIcons
-                  name="chevron-right"
-                  size={20}
-                  color={colors.accentLight}
-                />
+                <MaterialCommunityIcons name="chevron-right" size={20} color={colors.textMuted} />
               </Pressable>
             ))}
           </View>
         )}
 
-        {/* 7. Tutor Responsable & Contacto de Emergencia (Sin Configuración de Contraseña) */}
+        {/* 7. Cuenta del Tutor y Switch de Visibilidad en Mapa (`profiles.visibility_in_map`) */}
         <View
           style={[
             styles.card,
             { backgroundColor: colors.surface, borderColor: colors.border },
           ]}
         >
-          <View style={styles.cardTitleGroup}>
-            <MaterialCommunityIcons
-              name="account-heart-outline"
-              size={20}
-              color={colors.primary}
-            />
-            <Text style={[styles.cardTitle, { color: colors.text }]}>
-              Tutor Responsable & Contacto
-            </Text>
-          </View>
-
           <Pressable
             onPress={() => router.push('/(tabs)/settings')}
             style={[styles.tutorBox, { backgroundColor: colors.surfaceLow }]}
@@ -1090,85 +1075,49 @@ export default function PerfilScreen() {
               <Image source={dogImage} style={styles.tutorAvatar} />
               <View style={{ flex: 1 }}>
                 <View style={styles.tutorNameRow}>
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.tutorName, { color: colors.text }]}
-                  >
-                    {activeUser?.name ?? 'Sebastián'}
+                  <Text style={[styles.tutorName, { color: colors.text }]}>
+                    {profile?.name || 'Tutor'}
                   </Text>
-                  <View
-                    style={[
-                      styles.tutorBadge,
-                      { backgroundColor: colors.primaryContainer },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.tutorBadgeText,
-                        { color: colors.accentLight },
-                      ]}
-                    >
-                      {activeUser?.badge ?? 'Tutor'}
+                  <View style={[styles.tutorBadge, { backgroundColor: colors.primaryContainer }]}>
+                    <Text style={[styles.tutorBadgeText, { color: colors.accentLight }]}>
+                      {formatHandle(profile?.handle ?? '')}
                     </Text>
                   </View>
                 </View>
-                <Text
-                  numberOfLines={1}
-                  style={[styles.tutorEmail, { color: colors.textMuted }]}
-                >
-                  {activeUser?.email ?? 'seba@pawpals.com.ar'}
+                <Text style={[styles.tutorEmail, { color: colors.textMuted }]}>
+                  {bundle?.email || 'Cuenta Supabase verificada'}
                 </Text>
-                <Text
-                  numberOfLines={1}
-                  style={[styles.tutorPhoneText, { color: colors.accentLight }]}
-                >
+                <Text style={[styles.tutorPhoneText, { color: colors.accentLight }]}>
                   Emergencias: {emergencyPhone}
                 </Text>
               </View>
             </View>
-            <View
-              style={[
-                styles.chevronCircle,
-                { backgroundColor: colors.surfaceHigh },
-              ]}
-            >
-              <MaterialCommunityIcons
-                name="cog-outline"
-                size={18}
-                color={colors.primary}
-              />
+            <View style={[styles.chevronCircle, { backgroundColor: colors.surfaceHigh }]}>
+              <MaterialCommunityIcons name="cog-outline" size={18} color={colors.accentLight} />
             </View>
           </Pressable>
 
-          <View
-            style={[
-              styles.privacyBox,
-              { backgroundColor: colors.surfaceLow },
-            ]}
-          >
+          <View style={[styles.privacyBox, { backgroundColor: colors.surfaceLow }]}>
             <View style={styles.privacySwitchRow}>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.privacyTitle, { color: colors.text }]}>
-                  Visibilidad en Mapa 3D (visibility_in_map)
+                  Visible en el Mapa 3D
                 </Text>
                 <Text style={[styles.privacySub, { color: colors.textMuted }]}>
-                  Compartir ubicación en vivo con amigos al pasear con {dogName}
+                  Comparte tu posición en tiempo real solo con tus amigos confirmados
                 </Text>
               </View>
               <Switch
-                value={activeUser?.share_live_location ?? true}
+                value={liveOnMap}
                 onValueChange={handleToggleLiveOnMap}
-                trackColor={{
-                  false: colors.surfaceHighest,
-                  true: colors.primary,
-                }}
+                trackColor={{ false: colors.surfaceHighest, true: colors.primary }}
                 thumbColor="#FFFFFF"
               />
             </View>
           </View>
 
           <Text style={[styles.memberFooter, { color: colors.textMuted }]}>
-            Chestar Buenos Aires • {activeUser?.level ?? 'Nivel 14'}
+            Chestar · Sincronizado con Supabase
           </Text>
         </View>
       </ScrollView>
@@ -1191,18 +1140,19 @@ export default function PerfilScreen() {
               Editar Bio & Temperamento de {dogName}
             </Text>
 
-            <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>
-              Biografía
-            </Text>
+            <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>Biografía</Text>
             <TextInput
               value={draftBio}
               onChangeText={setDraftBio}
               multiline
+              placeholder="Contá cómo es tu perro en los paseos..."
+              placeholderTextColor={colors.textMuted}
               style={[
                 styles.input,
                 {
                   height: 82,
                   textAlignVertical: 'top',
+                  paddingTop: 10,
                   backgroundColor: colors.surfaceLow,
                   color: colors.text,
                   borderColor: colors.border,
@@ -1210,9 +1160,7 @@ export default function PerfilScreen() {
               ]}
             />
 
-            <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>
-              Temperamento
-            </Text>
+            <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>Temperamento</Text>
             <View style={styles.tempChipsWrap}>
               {ALL_TEMPERAMENTS.map((t) => {
                 const active = draftTemps.includes(t);
@@ -1222,11 +1170,7 @@ export default function PerfilScreen() {
                     onPress={() => toggleDraftTemp(t)}
                     style={[
                       styles.tempPill,
-                      {
-                        backgroundColor: active
-                          ? colors.primary
-                          : colors.surfaceHigh,
-                      },
+                      { backgroundColor: active ? colors.primary : colors.surfaceHigh },
                     ]}
                   >
                     <Text
@@ -1245,21 +1189,17 @@ export default function PerfilScreen() {
             <View style={styles.modalActions}>
               <Pressable
                 onPress={() => setEditBioVisible(false)}
-                style={[
-                  styles.modalBtn,
-                  { backgroundColor: colors.surfaceHigh },
-                ]}
+                style={[styles.modalBtn, { backgroundColor: colors.surfaceHigh }]}
               >
-                <Text style={[styles.modalBtnText, { color: colors.text }]}>
-                  Cancelar
-                </Text>
+                <Text style={[styles.modalBtnText, { color: colors.text }]}>Cancelar</Text>
               </Pressable>
               <Pressable
+                disabled={savingBio}
                 onPress={handleSaveBio}
                 style={[styles.modalBtn, { backgroundColor: colors.primary }]}
               >
                 <Text style={[styles.modalBtnText, { color: '#FFFFFF' }]}>
-                  Guardar
+                  {savingBio ? 'Guardando…' : 'Guardar'}
                 </Text>
               </Pressable>
             </View>
@@ -1275,103 +1215,157 @@ export default function PerfilScreen() {
         onRequestClose={() => setEditFichaVisible(false)}
       >
         <View style={styles.modalBackdrop}>
-          <View
-            style={[
-              styles.modalSheet,
-              { backgroundColor: colors.surface, borderColor: colors.border },
-            ]}
+          <ScrollView
+            contentContainerStyle={{ flexGrow: 1, justifyContent: 'flex-end' }}
+            keyboardShouldPersistTaps="handled"
           >
-            <Text style={[styles.modalTitle, { color: colors.text }]}>
-              Ficha Canina de {dogName}
-            </Text>
-
-            <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>
-              Peso (kg)
-            </Text>
-            <TextInput
-              value={draftWeightKg}
-              onChangeText={setDraftWeightKg}
-              keyboardType="decimal-pad"
+            <View
               style={[
-                styles.input,
-                {
-                  backgroundColor: colors.surfaceLow,
-                  color: colors.text,
-                  borderColor: colors.border,
-                },
+                styles.modalSheet,
+                { backgroundColor: colors.surface, borderColor: colors.border },
               ]}
-            />
-
-            <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>
-              Código de Microchip
-            </Text>
-            <TextInput
-              value={draftMicrochip}
-              onChangeText={setDraftMicrochip}
-              style={[
-                styles.input,
-                {
-                  backgroundColor: colors.surfaceLow,
-                  color: colors.text,
-                  borderColor: colors.border,
-                },
-              ]}
-            />
-
-            <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>
-              Teléfono de emergencia del tutor
-            </Text>
-            <TextInput
-              value={draftEmergencyPhone}
-              onChangeText={setDraftEmergencyPhone}
-              keyboardType="phone-pad"
-              style={[
-                styles.input,
-                {
-                  backgroundColor: colors.surfaceLow,
-                  color: colors.text,
-                  borderColor: colors.border,
-                },
-              ]}
-            />
-
-            <View style={styles.privacySwitchRow}>
-              <Text style={[styles.fieldLabel, { color: colors.text }]}>
-                Vacunas antirrábica y séxtuple al día
+            >
+              <Text style={[styles.modalTitle, { color: colors.text }]}>
+                Ficha Canina de {dogName}
               </Text>
-              <Switch
-                value={draftVaccines}
-                onValueChange={setDraftVaccines}
-                trackColor={{
-                  false: colors.surfaceHighest,
-                  true: colors.primary,
-                }}
-                thumbColor="#FFFFFF"
-              />
-            </View>
 
-            <View style={styles.modalActions}>
-              <Pressable
-                onPress={() => setEditFichaVisible(false)}
+              <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>Nombre del perro</Text>
+              <TextInput
+                value={draftDogName}
+                onChangeText={setDraftDogName}
                 style={[
-                  styles.modalBtn,
-                  { backgroundColor: colors.surfaceHigh },
+                  styles.input,
+                  { backgroundColor: colors.surfaceLow, color: colors.text, borderColor: colors.border },
                 ]}
-              >
-                <Text style={[styles.modalBtnText, { color: colors.text }]}>
-                  Cancelar
+              />
+
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <View style={{ flex: 2 }}>
+                  <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>Raza</Text>
+                  <TextInput
+                    value={draftDogBreed}
+                    onChangeText={setDraftDogBreed}
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: colors.surfaceLow,
+                        color: colors.text,
+                        borderColor: colors.border,
+                      },
+                    ]}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>Edad</Text>
+                  <TextInput
+                    value={draftDogAge}
+                    onChangeText={(txt) => setDraftDogAge(txt.replace(/[^0-9]/g, ''))}
+                    keyboardType="number-pad"
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: colors.surfaceLow,
+                        color: colors.text,
+                        borderColor: colors.border,
+                      },
+                    ]}
+                  />
+                </View>
+              </View>
+
+              <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>Peso (kg)</Text>
+              <TextInput
+                value={draftWeightKg}
+                onChangeText={setDraftWeightKg}
+                keyboardType="decimal-pad"
+                placeholder="Ej. 24.5"
+                placeholderTextColor={colors.textMuted}
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.surfaceLow, color: colors.text, borderColor: colors.border },
+                ]}
+              />
+
+              <View style={styles.privacySwitchRow}>
+                <Text style={[styles.fieldLabel, { color: colors.text }]}>
+                  Tiene microchip identificador
                 </Text>
-              </Pressable>
-              <Pressable
-                onPress={handleSaveFicha}
-                style={[styles.modalBtn, { backgroundColor: colors.primary }]}
-              >
-                <Text style={[styles.modalBtnText, { color: '#FFFFFF' }]}>
-                  Guardar
+                <Switch
+                  value={draftHasChip}
+                  onValueChange={setDraftHasChip}
+                  trackColor={{ false: colors.surfaceHighest, true: colors.primary }}
+                  thumbColor="#FFFFFF"
+                />
+              </View>
+
+              {draftHasChip && (
+                <>
+                  <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>
+                    Código de Microchip (opcional)
+                  </Text>
+                  <TextInput
+                    value={draftMicrochip}
+                    onChangeText={setDraftMicrochip}
+                    placeholder="AR-9810..."
+                    placeholderTextColor={colors.textMuted}
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: colors.surfaceLow,
+                        color: colors.text,
+                        borderColor: colors.border,
+                      },
+                    ]}
+                  />
+                </>
+              )}
+
+              <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>
+                Teléfono de emergencia del tutor
+              </Text>
+              <TextInput
+                value={draftEmergencyPhone}
+                onChangeText={setDraftEmergencyPhone}
+                keyboardType="phone-pad"
+                placeholder="+54 9 11 ..."
+                placeholderTextColor={colors.textMuted}
+                style={[
+                  styles.input,
+                  { backgroundColor: colors.surfaceLow, color: colors.text, borderColor: colors.border },
+                ]}
+              />
+
+              <View style={styles.privacySwitchRow}>
+                <Text style={[styles.fieldLabel, { color: colors.text }]}>
+                  Vacunas antirrábica y séxtuple al día
                 </Text>
-              </Pressable>
+                <Switch
+                  value={draftVaccines}
+                  onValueChange={setDraftVaccines}
+                  trackColor={{ false: colors.surfaceHighest, true: colors.primary }}
+                  thumbColor="#FFFFFF"
+                />
+              </View>
+
+              <View style={styles.modalActions}>
+                <Pressable
+                  onPress={() => setEditFichaVisible(false)}
+                  style={[styles.modalBtn, { backgroundColor: colors.surfaceHigh }]}
+                >
+                  <Text style={[styles.modalBtnText, { color: colors.text }]}>Cancelar</Text>
+                </Pressable>
+                <Pressable
+                  disabled={savingFicha}
+                  onPress={handleSaveFicha}
+                  style={[styles.modalBtn, { backgroundColor: colors.primary }]}
+                >
+                  <Text style={[styles.modalBtnText, { color: '#FFFFFF' }]}>
+                    {savingFicha ? 'Guardando…' : 'Guardar'}
+                  </Text>
+                </Pressable>
+              </View>
             </View>
-          </View>
+          </ScrollView>
         </View>
       </Modal>
     </View>
@@ -1442,11 +1436,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  healthSpecsGrid: {
+  searchUsersBar: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    height: 42,
   },
+  searchUsersInput: { flex: 1, fontSize: 13.5, fontWeight: '600' },
+  healthSpecsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   healthSpecBox: {
     flex: 1,
     minWidth: '46%',
@@ -1464,34 +1464,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  chipRowLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  healthSpecLabel: {
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-  },
-  healthSpecValue: {
-    fontSize: 13.5,
-    fontWeight: '800',
-  },
-  vaccineBadgeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  verifiedChipPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 10,
-  },
-  verifiedChipText: {
-    fontSize: 11,
-    fontWeight: '800',
-  },
+  chipRowLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  healthSpecLabel: { fontSize: 10, fontWeight: '800', letterSpacing: 0.5 },
+  healthSpecValue: { fontSize: 13.5, fontWeight: '800' },
+  vaccineBadgeRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  verifiedChipPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10 },
+  verifiedChipText: { fontSize: 11, fontWeight: '800' },
   bioText: { fontSize: 13.5, lineHeight: 20 },
   tempChipsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   tempPill: {
@@ -1538,21 +1516,12 @@ const styles = StyleSheet.create({
     padding: 12,
     borderRadius: 16,
   },
-  avatarPreviewThumb: {
-    width: 60,
-    height: 60,
-    borderRadius: 14,
-    overflow: 'hidden',
-  },
+  avatarPreviewThumb: { width: 60, height: 60, borderRadius: 14, overflow: 'hidden' },
   avatarPreviewImg: { width: '100%', height: '100%' },
   previewTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   previewTitle: { fontSize: 14.5, fontWeight: '800' },
   previewDesc: { fontSize: 12, marginTop: 3, lineHeight: 17 },
-  avatarGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-  },
+  avatarGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   avatarOptionBtn: {
     width: '48%',
     flexDirection: 'row',
@@ -1572,29 +1541,12 @@ const styles = StyleSheet.create({
   avatarOptionTitle: { fontSize: 12.5 },
   avatarOptionSub: { fontSize: 11, marginTop: 1 },
   controlLabel: { fontSize: 11.5, fontWeight: '600' },
-  reviewTabsBar: {
-    flexDirection: 'row',
-    padding: 4,
-    borderRadius: 12,
-  },
-  reviewTabBtn: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 9,
-    alignItems: 'center',
-  },
+  reviewTabsBar: { flexDirection: 'row', padding: 4, borderRadius: 12 },
+  reviewTabBtn: { flex: 1, paddingVertical: 8, borderRadius: 9, alignItems: 'center' },
   reviewTabText: { fontSize: 12.5 },
   emptyReviews: { fontSize: 13, textAlign: 'center', paddingVertical: 14 },
-  reviewItem: {
-    borderRadius: 16,
-    padding: 14,
-    gap: 8,
-  },
-  reviewTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
+  reviewItem: { borderRadius: 16, padding: 14, gap: 8 },
+  reviewTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   reviewAuthorRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   reviewAvatar: { width: 38, height: 38, borderRadius: 19 },
   reviewAuthor: { fontSize: 14, fontWeight: '800' },
@@ -1648,11 +1600,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  privacyBox: {
-    padding: 14,
-    borderRadius: 16,
-    gap: 12,
-  },
+  privacyBox: { padding: 14, borderRadius: 16, gap: 12 },
   privacySwitchRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1661,11 +1609,7 @@ const styles = StyleSheet.create({
   },
   privacyTitle: { fontSize: 14, fontWeight: '800' },
   privacySub: { fontSize: 12, marginTop: 2 },
-  memberFooter: {
-    fontSize: 11,
-    textAlign: 'center',
-    marginTop: 4,
-  },
+  memberFooter: { fontSize: 11, textAlign: 'center', marginTop: 4 },
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.65)',
@@ -1687,11 +1631,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     fontSize: 14,
   },
-  modalActions: {
-    flexDirection: 'row',
-    gap: 10,
-    marginTop: 10,
-  },
+  modalActions: { flexDirection: 'row', gap: 10, marginTop: 10 },
   modalBtn: {
     flex: 1,
     height: 46,

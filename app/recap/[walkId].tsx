@@ -7,6 +7,7 @@
  * 3) Reproduce cuadro por cuadro sobre el mapa 3D (TextureView) y codifica con MediaCodec +
  *    MediaMuxer a un MP4 H.264 1080x1920 (9:16).
  */
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as FileSystem from 'expo-file-system/legacy';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -52,10 +53,16 @@ import {
 } from '@/services/instagram';
 import { resolveMatchedWalkRoute } from '@/services/mapMatching';
 import { MAPBOX_TOKEN_CONFIGURED } from '@/services/mapbox';
+import {
+  createSocialPostCloud,
+  createSocialStoryCloud,
+  syncCompletedWalkToSupabase,
+  type WalkCloudRecord,
+} from '@/services/socialRepository';
 
 const VIDEOS_DIR = `${FileSystem.documentDirectory}videos/`;
 const KEEP_AWAKE_TAG = 'recap-render';
-const PANEL_HEIGHT = 170;
+const PANEL_HEIGHT = 232;
 
 type Phase = 'loading' | 'matching-route' | 'waiting-map' | 'rendering' | 'finishing' | 'ready' | 'error';
 
@@ -95,6 +102,10 @@ export default function RecapGeneratorScreen() {
   const [attempt, setAttempt] = useState(0);
   const [generatedVideoUri, setGeneratedVideoUri] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
+  const [cloudWalk, setCloudWalk] = useState<WalkCloudRecord | null>(null);
+  const [syncingCloud, setSyncingCloud] = useState(false);
+  const [publishingPost, setPublishingPost] = useState(false);
+  const [publishingStory, setPublishingStory] = useState(false);
 
   const stageRef = useRef<View | null>(null);
   const idleWaiters = useRef<Array<() => void>>([]);
@@ -232,6 +243,13 @@ export default function RecapGeneratorScreen() {
       }
       setGeneratedVideoUri(videoUri);
       setPhase('ready');
+
+      // Subir fotos a `walk-media`, video MP4 a `recap-videos` y registrar en `walks`
+      setSyncingCloud(true);
+      syncCompletedWalkToSupabase(walk.id, { localVideoUri: videoUri })
+        .then((saved) => setCloudWalk(saved))
+        .catch((syncErr) => console.warn('[recap] cloud sync error:', syncErr))
+        .finally(() => setSyncingCloud(false));
     } catch (e) {
       await LocalVideoEncoder.cancel().catch(() => undefined);
       setError(
@@ -299,6 +317,62 @@ export default function RecapGeneratorScreen() {
     }
   };
 
+  const ensureCloudWalk = async (): Promise<WalkCloudRecord> => {
+    if (cloudWalk?.video_url) return cloudWalk;
+    if (!walk) throw new Error('No hay paseo disponible para subir.');
+    const synced = await syncCompletedWalkToSupabase(walk.id, {
+      localVideoUri: generatedVideoUri,
+    });
+    setCloudWalk(synced);
+    return synced;
+  };
+
+  const handlePublishToFeed = async () => {
+    if (publishingPost) return;
+    setPublishingPost(true);
+    try {
+      const synced = await ensureCloudWalk();
+      await createSocialPostCloud({
+        walkId: synced.id,
+        mediaUrl: synced.video_url,
+        localMediaUri: synced.video_url ? null : generatedVideoUri,
+        mediaType: 'recap_video',
+        caption: `¡Recap 3D de nuestro paseo! ${synced.distance_km.toFixed(2)} km · ritmo ${synced.avg_pace ?? '--'} 🐾`,
+        parkName: 'Buenos Aires',
+      });
+      Alert.alert(
+        '¡Publicado en el Feed! 🐾',
+        'Tu Video Recap 3D ya está visible para vos y tus amigos en Inicio.',
+      );
+    } catch (e) {
+      Alert.alert('No se pudo publicar en el Feed', e instanceof Error ? e.message : String(e));
+    } finally {
+      setPublishingPost(false);
+    }
+  };
+
+  const handlePublishToStory = async () => {
+    if (publishingStory) return;
+    setPublishingStory(true);
+    try {
+      const synced = await ensureCloudWalk();
+      await createSocialStoryCloud({
+        mediaUrl: synced.video_url,
+        localMediaUri: synced.video_url ? null : generatedVideoUri,
+        mediaType: 'recap_video',
+        parkName: 'Recap 3D · Buenos Aires',
+      });
+      Alert.alert(
+        '¡Subido a tu Historia! ✨',
+        'Tu Video Recap 3D estará visible en Historias durante las próximas 24 horas.',
+      );
+    } catch (e) {
+      Alert.alert('No se pudo subir a tu Historia', e instanceof Error ? e.message : String(e));
+    } finally {
+      setPublishingStory(false);
+    }
+  };
+
   const goDetail = () => {
     if (walk) router.replace({ pathname: '/walk/[id]', params: { id: walk.id } });
     else router.replace('/');
@@ -342,8 +416,36 @@ export default function RecapGeneratorScreen() {
               onPress={onShare}
               loading={sharing}
             />
+            <View style={styles.publishRow}>
+              <Pressable
+                disabled={publishingPost || syncingCloud}
+                onPress={handlePublishToFeed}
+                style={[styles.publishBtn, { backgroundColor: COLORS.primary }]}
+              >
+                <MaterialCommunityIcons name="send-outline" size={16} color="#FFFFFF" />
+                <Text style={styles.publishBtnText}>
+                  {publishingPost ? 'Publicando…' : 'Publicar en Feed'}
+                </Text>
+              </Pressable>
+              <Pressable
+                disabled={publishingStory || syncingCloud}
+                onPress={handlePublishToStory}
+                style={[styles.publishBtn, { backgroundColor: '#252630', borderWidth: 1, borderColor: COLORS.border }]}
+              >
+                <MaterialCommunityIcons name="history" size={16} color="#FFFFFF" />
+                <Text style={styles.publishBtnText}>
+                  {publishingStory ? 'Subiendo…' : 'Subir a Historia (24h)'}
+                </Text>
+              </Pressable>
+            </View>
             <Pressable onPress={goDetail} style={styles.link}>
-              <Text style={styles.linkText}>Ir al resumen del paseo</Text>
+              <Text style={styles.linkText}>
+                {syncingCloud
+                  ? 'Sincronizando con Supabase…'
+                  : cloudWalk
+                    ? 'Guardado en la nube ✓ · Ir al resumen'
+                    : 'Ir al resumen del paseo'}
+              </Text>
             </Pressable>
           </>
         ) : phase === 'error' ? (
@@ -405,6 +507,18 @@ const styles = StyleSheet.create({
   hint: { fontSize: 13, color: COLORS.textMuted, marginTop: 10 },
   errorText: { fontSize: 15, color: COLORS.danger, fontWeight: '600' },
   actions: { flexDirection: 'row', gap: 12, marginTop: 14 },
-  link: { alignItems: 'center', paddingTop: 12 },
-  linkText: { color: COLORS.primaryDark, fontWeight: '700' },
+  publishRow: { flexDirection: 'row', gap: 10, marginTop: 10 },
+  publishBtn: {
+    flex: 1,
+    height: 44,
+    borderRadius: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+  },
+  publishBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
+  link: { alignItems: 'center', paddingTop: 10 },
+  linkText: { color: COLORS.primaryDark, fontWeight: '700', fontSize: 13 },
 });
