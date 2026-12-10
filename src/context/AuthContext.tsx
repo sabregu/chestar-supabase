@@ -14,6 +14,7 @@ interface AuthContextValue {
   user: User | null;
   loading: boolean;
   bundle: ProfileWithDog | null;
+  bundleError: string | null;
   refreshBundle: () => Promise<ProfileWithDog | null>;
   signOut: () => Promise<void>;
 }
@@ -24,14 +25,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
   const [bundle, setBundle] = useState<ProfileWithDog | null>(null);
+  const [bundleError, setBundleError] = useState<string | null>(null);
 
   const refreshBundle = useCallback(async () => {
     try {
       const next = await getCurrentUserBundle();
       setBundle(next);
+      setBundleError(null);
       return next;
     } catch (e) {
-      console.warn('[AuthContext] refreshBundle error:', e);
+      const msg = e instanceof Error ? e.message : String(e);
+      console.warn('[AuthContext] refreshBundle error:', msg);
+      setBundleError(msg);
       return null;
     }
   }, []);
@@ -50,6 +55,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           });
         } else {
           setBundle(null);
+          setBundleError(null);
           setLoading(false);
         }
       })
@@ -70,6 +76,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         refreshBundle().catch(() => undefined);
       } else {
         setBundle(null);
+        setBundleError(null);
       }
       setLoading(false);
     });
@@ -91,6 +98,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signOut = useCallback(async () => {
     await signOutUser();
     setBundle(null);
+    setBundleError(null);
     setSession(null);
   }, []);
 
@@ -100,10 +108,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       user: session?.user ?? null,
       loading,
       bundle,
+      bundleError,
       refreshBundle,
       signOut,
     }),
-    [session, loading, bundle, refreshBundle, signOut],
+    [session, loading, bundle, bundleError, refreshBundle, signOut],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -252,40 +252,70 @@ export function getDogAvatar(id?: string | null): DogAvatarPreset {
   return DOG_AVATARS.find((d) => d.id === id) ?? DOG_AVATARS[0];
 }
 
-const resolvedGlbCache = new Map<string, string>();
+const resolvedGlbCache = new Map<string, Promise<string | number>>();
+
+/**
+ * Resuelve cualquier asset `.glb` (`require(...)`) a una URI `file:///.../*.glb`
+ * cuando corre con Metro (Dev Client), porque Metro sirve URLs sin extensión `.glb`
+ * (`/assets/?unstable_path=...`) que Mapbox Core v11 rechaza con "Unknown model file type".
+ */
+export function resolveGlbModelAsset(
+  modelAsset: number,
+  fileName: string,
+): Promise<string | number> {
+  const safeName = fileName.endsWith('.glb') ? fileName : `${fileName}.glb`;
+  const cacheKey = `v7:${safeName}`;
+  const existingPromise = resolvedGlbCache.get(cacheKey);
+  if (existingPromise) return existingPromise;
+
+  const task = (async (): Promise<string | number> => {
+    const assetSource = Image.resolveAssetSource(modelAsset);
+    const uri = assetSource?.uri ?? '';
+
+    // En build release empaquetado con asset://...glb o file://...glb directo
+    if (
+      (uri.startsWith('asset://') || uri.startsWith('file://')) &&
+      uri.split('?')[0].toLowerCase().endsWith('.glb')
+    ) {
+      return uri;
+    }
+
+    const modelsDir = `${FileSystem.documentDirectory}models_v7/`;
+    await FileSystem.makeDirectoryAsync(modelsDir, { intermediates: true }).catch(() => undefined);
+    const destUri = `${modelsDir}${safeName}`;
+
+    const info = await FileSystem.getInfoAsync(destUri).catch(() => ({ exists: false }));
+    if (info.exists && 'size' in info && (info.size ?? 0) > 100) {
+      return destUri;
+    }
+
+    if (uri.startsWith('http://') || uri.startsWith('https://')) {
+      const dl = await FileSystem.downloadAsync(uri, destUri);
+      if (dl.status >= 200 && dl.status < 300) {
+        return dl.uri;
+      }
+      throw new Error(`No se pudo descargar ${safeName} (HTTP ${dl.status})`);
+    }
+
+    if (uri.startsWith('file://')) {
+      await FileSystem.copyAsync({ from: uri, to: destUri });
+      return destUri;
+    }
+
+    return modelAsset;
+  })().catch((err) => {
+    resolvedGlbCache.delete(cacheKey);
+    throw err;
+  });
+
+  resolvedGlbCache.set(cacheKey, task);
+  return task;
+}
 
 export async function resolveAvatarGlbUri(
   preset: HumanAvatarPreset | DogAvatarPreset,
 ): Promise<string> {
-  const cacheKey = `v5:${preset.id}:${preset.assetRelativePath}`;
-  const cached = resolvedGlbCache.get(cacheKey);
-  if (cached) return cached;
-
-  const modelsDir = `${FileSystem.documentDirectory}models_v5/`;
-  await FileSystem.makeDirectoryAsync(modelsDir, { intermediates: true }).catch(() => undefined);
   const fileName = preset.assetRelativePath.replace(/\//g, '_');
-  const destUri = `${modelsDir}${fileName}`;
-
-  const existing = await FileSystem.getInfoAsync(destUri);
-  if (existing.exists) {
-    resolvedGlbCache.set(cacheKey, destUri);
-    return destUri;
-  }
-
-  const assetSource = Image.resolveAssetSource(preset.modelAsset);
-  if (assetSource?.uri) {
-    if (assetSource.uri.startsWith('http://') || assetSource.uri.startsWith('https://')) {
-      await FileSystem.downloadAsync(assetSource.uri, destUri);
-      resolvedGlbCache.set(cacheKey, destUri);
-      return destUri;
-    }
-    if (assetSource.uri.startsWith('file://')) {
-      await FileSystem.copyAsync({ from: assetSource.uri, to: destUri });
-      resolvedGlbCache.set(cacheKey, destUri);
-      return destUri;
-    }
-    return assetSource.uri;
-  }
-
-  return destUri;
+  const resolved = await resolveGlbModelAsset(preset.modelAsset, fileName);
+  return typeof resolved === 'string' ? resolved : fileName;
 }

@@ -373,8 +373,20 @@ create trigger live_locations_touch
   for each row execute function public.touch_updated_at();
 
 -- =============================================================================
--- 3. ROW LEVEL SECURITY
+-- 3. PERMISOS DE TABLA (GRANT) Y ROW LEVEL SECURITY
 -- =============================================================================
+
+grant usage on schema public to anon, authenticated;
+
+grant select, insert, update         on public.profiles       to authenticated;
+grant select, insert, update, delete on public.dogs           to authenticated;
+grant select, insert, update, delete on public.friendships    to authenticated;
+grant select, insert, update, delete on public.walks          to authenticated;
+grant select, insert, update, delete on public.social_posts   to authenticated;
+grant select, insert, delete         on public.post_likes     to authenticated;
+grant select, insert, delete         on public.social_stories to authenticated;
+grant select, insert, delete         on public.dog_reviews    to authenticated;
+grant select, insert, update, delete on public.live_locations to authenticated;
 
 alter table public.profiles       enable row level security;
 alter table public.dogs           enable row level security;

@@ -128,16 +128,26 @@ export default function Mapa3DScreen() {
     setLiveFriends(friendsLocs);
   }, []);
 
-  // Animación de frames 3D + refresco inicial al enfocar la pestaña
+  // Refresco inicial al enfocar la pestaña (sin animar en loop cuando los modelos están quietos)
   useFocusEffect(
     useCallback(() => {
       loadFriendsAndAvatars().catch(() => undefined);
-      const timer = setInterval(() => {
-        setAnimPhase((p) => (p + (Math.PI * 2) / 12) % (Math.PI * 20));
-      }, 85);
-      return () => clearInterval(timer);
     }, [loadFriendsAndAvatars]),
   );
+
+  // Sólo animar frames si algún amigo conectado está caminando activamente
+  const hasWalkingFriend = useMemo(
+    () => liveFriends.some((f) => f.is_walking),
+    [liveFriends],
+  );
+
+  useEffect(() => {
+    if (!hasWalkingFriend) return;
+    const timer = setInterval(() => {
+      setAnimPhase((p) => (p + (Math.PI * 2) / 12) % (Math.PI * 20));
+    }, 90);
+    return () => clearInterval(timer);
+  }, [hasWalkingFriend]);
 
   // Suscripción local a cambios de perfil/amistades
   useEffect(() => {
@@ -419,11 +429,12 @@ export default function Mapa3DScreen() {
     return {
       position: userCoord,
       bearing: userHeading || cameraHeading,
-      stepPhase: animPhase,
+      stepPhase: 0,
+      isIdle: true,
       human: getHumanAvatar(avatars.humanId),
       dog: getDogAvatar(avatars.dogId),
     };
-  }, [liveOnMap, userCoord, userHeading, cameraHeading, animPhase, avatars]);
+  }, [liveOnMap, userCoord, userHeading, cameraHeading, avatars]);
 
   // Modelos 3D `.glb` (Persona + Perro) de cada amigo conectado en tiempo real (`live_locations`)
   const friendAvatars3D = useMemo<FriendAvatarRenderState[]>(() => {
@@ -433,7 +444,8 @@ export default function Mapa3DScreen() {
         id: friend.id,
         position: friend.coord,
         bearing: friend.heading || 25,
-        stepPhase: friend.isWalking ? animPhase + idx * 0.9 : animPhase * 0.4 + idx,
+        stepPhase: friend.isWalking ? animPhase + idx * 0.9 : 0,
+        isIdle: !friend.isWalking,
         human: getHumanAvatar(pair.humanId),
         dog: getDogAvatar(pair.dogId),
       };

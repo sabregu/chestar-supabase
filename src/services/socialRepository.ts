@@ -513,15 +513,20 @@ async function hydrateProfilesWithDogs(userIds: string[]): Promise<Map<string, P
 
 export async function getCurrentUserBundle(): Promise<ProfileWithDog | null> {
   const {
-    data: { user },
-  } = await supabase.auth.getUser();
+    data: { session },
+  } = await supabase.auth.getSession();
+  const user = session?.user ?? (await supabase.auth.getUser()).data.user;
   if (!user) return null;
 
-  let { data: profData } = await supabase
+  let { data: profData, error: profErr } = await supabase
     .from('profiles')
     .select('*')
     .eq('id', user.id)
     .maybeSingle();
+
+  if (profErr) {
+    throw new Error(`No se pudo leer tu perfil en Supabase: ${profErr.message}`);
+  }
 
   // Si el usuario existe en auth pero aún no tiene fila en `profiles`, la creamos.
   if (!profData) {
@@ -529,7 +534,7 @@ export async function getCurrentUserBundle(): Promise<ProfileWithDog | null> {
     const baseHandle =
       sanitizeHandle(meta.handle ?? (user.email?.split('@')[0] ?? 'tutor')) ||
       `tutor${user.id.slice(0, 6)}`;
-    const { data: inserted } = await supabase
+    const { data: inserted, error: insertProfErr } = await supabase
       .from('profiles')
       .upsert(
         {
@@ -541,24 +546,31 @@ export async function getCurrentUserBundle(): Promise<ProfileWithDog | null> {
       )
       .select('*')
       .single();
+    if (insertProfErr) {
+      throw new Error(`No se pudo crear tu perfil en Supabase: ${insertProfErr.message}`);
+    }
     profData = inserted;
   }
 
   if (!profData) return null;
 
-  let { data: dogsData } = await supabase
+  let { data: dogsData, error: dogsErr } = await supabase
     .from('dogs')
     .select('*')
     .eq('owner_id', user.id)
     .order('created_at', { ascending: true })
     .limit(1);
 
+  if (dogsErr) {
+    throw new Error(`No se pudo leer tu perro en Supabase: ${dogsErr.message}`);
+  }
+
   if (!dogsData || dogsData.length === 0) {
     const meta = (user.user_metadata ?? {}) as Record<string, string | undefined>;
     const dogName = meta.dog_name?.trim() || 'Mi Perro';
     const dogBreed = meta.dog_breed?.trim() || 'Mestizo';
     const dogAge = meta.dog_age ? Number.parseInt(meta.dog_age, 10) : 2;
-    const { data: createdDog } = await supabase
+    const { data: createdDog, error: createDogErr } = await supabase
       .from('dogs')
       .insert({
         owner_id: user.id,
@@ -571,6 +583,9 @@ export async function getCurrentUserBundle(): Promise<ProfileWithDog | null> {
       })
       .select('*')
       .single();
+    if (createDogErr) {
+      throw new Error(`No se pudo crear la ficha de tu perro: ${createDogErr.message}`);
+    }
     if (createdDog) {
       dogsData = [createdDog];
     }

@@ -74,7 +74,7 @@ const AVATAR_STYLE_OPTIONS: Array<{
 
 export default function PerfilScreen() {
   const { colors } = useAppTheme();
-  const { bundle, refreshBundle } = useAuth();
+  const { bundle, bundleError, refreshBundle } = useAuth();
 
   const [friendRelations, setFriendRelations] = useState<FriendRelation[]>([]);
   const [discoverable, setDiscoverable] = useState<ProfileWithDog[]>([]);
@@ -105,7 +105,7 @@ export default function PerfilScreen() {
 
   const loadProfileData = useCallback(
     async (queryText: string = friendQuery) => {
-      const freshBundle = (await refreshBundle()) ?? bundle;
+      const freshBundle = await refreshBundle();
       const dogId = freshBundle?.dog?.id;
       const [revs, relations, disc, completedWalks, cloudWalks] = await Promise.all([
         dogId ? listDogReviewsCloud(dogId).catch(() => [] as DogReviewRecord[]) : Promise.resolve([]),
@@ -120,7 +120,7 @@ export default function PerfilScreen() {
       setWalks(completedWalks);
       setCloudWalksCount(cloudWalks.length);
     },
-    [friendQuery, refreshBundle, bundle],
+    [friendQuery, refreshBundle],
   );
 
   useFocusEffect(
@@ -158,10 +158,24 @@ export default function PerfilScreen() {
     setDiscoverable(res);
   };
 
+  const resolveDogIdOrAlert = async (): Promise<string | null> => {
+    const existingId = bundle?.dog?.id;
+    if (existingId) return existingId;
+    const fresh = await refreshBundle();
+    if (fresh?.dog?.id) return fresh.dog.id;
+    Alert.alert(
+      'Perfil sin sincronizar',
+      bundleError ??
+        'No pudimos cargar la ficha de tu perro desde Supabase. Verificá los permisos GRANT en SQL Editor y deslizá hacia abajo para refrescar.',
+    );
+    return null;
+  };
+
   const handlePickDogPhoto = async () => {
-    const dogId = bundle?.dog?.id;
-    if (!dogId || uploadingPhoto) return;
+    if (uploadingPhoto) return;
     try {
+      const dogId = await resolveDogIdOrAlert();
+      if (!dogId) return;
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         allowsEditing: true,
@@ -190,10 +204,11 @@ export default function PerfilScreen() {
   };
 
   const handleSaveBio = async () => {
-    const dogId = bundle?.dog?.id;
-    if (!dogId || savingBio) return;
+    if (savingBio) return;
     setSavingBio(true);
     try {
+      const dogId = await resolveDogIdOrAlert();
+      if (!dogId) return;
       await updateMyDog(dogId, {
         bio: draftBio.trim(),
         temperament: draftTemps.length > 0 ? draftTemps : ['Amigable'],
@@ -220,10 +235,11 @@ export default function PerfilScreen() {
   };
 
   const handleSaveFicha = async () => {
-    const dogId = bundle?.dog?.id;
-    if (!dogId || savingFicha) return;
+    if (savingFicha) return;
     setSavingFicha(true);
     try {
+      const dogId = await resolveDogIdOrAlert();
+      if (!dogId) return;
       const parsedWeight = Number.parseFloat(draftWeightKg.replace(',', '.'));
       const parsedAge = Number.parseInt(draftDogAge.trim(), 10);
       const chipText = draftMicrochip.trim();
@@ -257,9 +273,9 @@ export default function PerfilScreen() {
   };
 
   const handleSelectAvatarStyle = async (styleId: AvatarStyleId) => {
-    const dogId = bundle?.dog?.id;
-    if (!dogId) return;
     try {
+      const dogId = await resolveDogIdOrAlert();
+      if (!dogId) return;
       await updateMyDog(dogId, { avatar_preset: styleId });
       await refreshBundle();
     } catch (e) {
@@ -339,6 +355,32 @@ export default function PerfilScreen() {
           />
         }
       >
+        {/* Banner de error de sincronización si Supabase rechazó la lectura */}
+        {bundleError && (
+          <Pressable
+            onPress={handleRefresh}
+            style={[
+              styles.card,
+              {
+                backgroundColor: colors.danger + '1A',
+                borderColor: colors.danger + '66',
+                flexDirection: 'row',
+                alignItems: 'center',
+              },
+            ]}
+          >
+            <MaterialCommunityIcons name="alert-circle-outline" size={20} color={colors.danger} />
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: colors.danger, fontWeight: '800', fontSize: 13 }}>
+                Error sincronizando con Supabase
+              </Text>
+              <Text style={{ color: colors.danger, fontSize: 12, marginTop: 2 }}>
+                {bundleError} · Tocá para reintentar
+              </Text>
+            </View>
+          </Pressable>
+        )}
+
         {/* 1. Cabecera del Perro Activo */}
         <View
           style={[
