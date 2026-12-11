@@ -508,6 +508,13 @@ export default function InicioScreen() {
                 </View>
               )}
             </Pressable>
+            <Pressable
+              accessibilityLabel="Crear publicación"
+              onPress={() => setComposerOpen(true)}
+              style={[styles.greetingAddPostBtn, { backgroundColor: colors.primary }]}
+            >
+              <MaterialCommunityIcons name="plus" size={17} color="#FFFFFF" />
+            </Pressable>
           </View>
         </View>
 
@@ -666,47 +673,6 @@ export default function InicioScreen() {
             );
           })}
         </ScrollView>
-
-        {/* Barra rápida para crear una nueva publicación en el Feed */}
-        <View
-          style={[
-            styles.composerBar,
-            { backgroundColor: colors.surface, borderColor: colors.border },
-          ]}
-        >
-          <Image
-            source={getCommunityDogImage(myUserId || 'chester', myPhotoUrl)}
-            style={styles.composerAvatar}
-          />
-          <Pressable
-            onPress={() => setComposerOpen(true)}
-            style={[
-              styles.composerInputTrigger,
-              { backgroundColor: colors.surfaceLow, borderColor: colors.border },
-            ]}
-          >
-            <Text numberOfLines={1} style={[styles.composerPlaceholder, { color: colors.textMuted }]}>
-              ¿Qué estás haciendo hoy con {dogName}?
-            </Text>
-          </Pressable>
-          <Pressable
-            accessibilityLabel="Publicar con foto"
-            onPress={() => {
-              setComposerOpen(true);
-              handlePickPostPhoto(false).catch(() => undefined);
-            }}
-            style={[styles.composerPhotoBtn, { backgroundColor: colors.surfaceHigh }]}
-          >
-            <MaterialCommunityIcons name="image-plus" size={19} color={colors.accentLight} />
-          </Pressable>
-          <Pressable
-            accessibilityLabel="Crear publicación"
-            onPress={() => setComposerOpen(true)}
-            style={[styles.composerPublishBtn, { backgroundColor: colors.primary }]}
-          >
-            <MaterialCommunityIcons name="plus" size={18} color="#FFFFFF" />
-          </Pressable>
-        </View>
 
         {/* Solicitudes de amistad pendientes */}
         {incomingRequests.map((req) => (
@@ -2181,36 +2147,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  composerBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    padding: 10,
-    borderRadius: 20,
-    borderWidth: 1,
-    marginBottom: 16,
-  },
-  composerAvatar: { width: 38, height: 38, borderRadius: 19 },
-  composerInputTrigger: {
-    flex: 1,
-    height: 40,
-    borderRadius: 20,
-    borderWidth: 1,
-    paddingHorizontal: 13,
-    justifyContent: 'center',
-  },
-  composerPlaceholder: { fontSize: 13, fontWeight: '600' },
-  composerPhotoBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  composerPublishBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+  greetingAddPostBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },
