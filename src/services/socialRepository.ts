@@ -840,12 +840,15 @@ export async function rejectFriendshipCloud(friendshipId: string): Promise<void>
   notifyCommunityChanged();
 }
 
+let realtimeChannelSeq = 0;
+
 export function subscribeFriendshipsRealtime(
   userId: string,
   onChange: () => void,
 ): () => void {
+  const topic = `friendships-${userId}-${++realtimeChannelSeq}`;
   const channel: RealtimeChannel = supabase
-    .channel(`friendships-${userId}`)
+    .channel(topic)
     .on(
       'postgres_changes',
       { event: '*', schema: 'public', table: 'friendships' },
@@ -865,7 +868,7 @@ export function subscribeFriendshipsRealtime(
     .subscribe();
 
   return () => {
-    supabase.removeChannel(channel);
+    supabase.removeChannel(channel).catch(() => undefined);
   };
 }
 
@@ -1461,39 +1464,60 @@ export interface LiveLocationRealtimePayload {
   updatedAt?: string;
 }
 
+const liveDogsListeners = new Set<(event: LiveLocationRealtimePayload) => void>();
+let liveDogsChannel: RealtimeChannel | null = null;
+
 /**
  * Suscripción por WebSockets (`supabase.channel('live-dogs')`) a cambios en `live_locations`.
+ * Reutiliza de forma segura un único canal compartido para evitar el error
+ * "cannot add postgres_changes callbacks after subscribe()".
  */
 export function subscribeLiveLocationsRealtime(
   onEvent: (event: LiveLocationRealtimePayload) => void,
 ): () => void {
-  const channel = supabase
-    .channel('live-dogs')
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'live_locations' },
-      (payload) => {
-        const eventType = payload.eventType as 'INSERT' | 'UPDATE' | 'DELETE';
-        const row = (eventType === 'DELETE' ? payload.old : payload.new) as Record<
-          string,
-          unknown
-        > | null;
-        if (!row?.user_id) return;
-        onEvent({
-          eventType,
-          userId: String(row.user_id),
-          dogId: (row.dog_id as string | null) ?? null,
-          lat: row.lat != null ? Number(row.lat) : undefined,
-          lng: row.lng != null ? Number(row.lng) : undefined,
-          heading: row.heading != null ? Number(row.heading) : 0,
-          isWalking: Boolean(row.is_walking),
-          updatedAt: row.updated_at ? String(row.updated_at) : new Date().toISOString(),
-        });
-      },
-    )
-    .subscribe();
+  liveDogsListeners.add(onEvent);
+
+  if (!liveDogsChannel) {
+    liveDogsChannel = supabase
+      .channel('live-dogs')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'live_locations' },
+        (payload) => {
+          const eventType = payload.eventType as 'INSERT' | 'UPDATE' | 'DELETE';
+          const row = (eventType === 'DELETE' ? payload.old : payload.new) as Record<
+            string,
+            unknown
+          > | null;
+          if (!row?.user_id) return;
+          const event: LiveLocationRealtimePayload = {
+            eventType,
+            userId: String(row.user_id),
+            dogId: (row.dog_id as string | null) ?? null,
+            lat: row.lat != null ? Number(row.lat) : undefined,
+            lng: row.lng != null ? Number(row.lng) : undefined,
+            heading: row.heading != null ? Number(row.heading) : 0,
+            isWalking: Boolean(row.is_walking),
+            updatedAt: row.updated_at ? String(row.updated_at) : new Date().toISOString(),
+          };
+          liveDogsListeners.forEach((listener) => {
+            try {
+              listener(event);
+            } catch {
+              // ignore listener errors
+            }
+          });
+        },
+      )
+      .subscribe();
+  }
 
   return () => {
-    supabase.removeChannel(channel);
+    liveDogsListeners.delete(onEvent);
+    if (liveDogsListeners.size === 0 && liveDogsChannel) {
+      const ch = liveDogsChannel;
+      liveDogsChannel = null;
+      supabase.removeChannel(ch).catch(() => undefined);
+    }
   };
 }
