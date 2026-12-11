@@ -8,7 +8,9 @@ import {
   Alert,
   Image,
   type ImageSourcePropType,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -109,10 +111,15 @@ export default function InicioScreen() {
   const [uploadingStory, setUploadingStory] = useState(false);
   const [publishingWalkId, setPublishingWalkId] = useState<string | null>(null);
 
-  // Historias y Modales
+  // Historias, Nueva Publicación y Modales
   const [activeStory, setActiveStory] = useState<ActiveStoryModalData | null>(null);
   const [storyWaved, setStoryWaved] = useState(false);
   const [friendsModalOpen, setFriendsModalOpen] = useState(false);
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [draftPostCaption, setDraftPostCaption] = useState('');
+  const [draftPostPark, setDraftPostPark] = useState('');
+  const [draftPostPhotoUri, setDraftPostPhotoUri] = useState<string | null>(null);
+  const [submittingPost, setSubmittingPost] = useState(false);
 
   // Interacciones del Feed
   const [feedFilter, setFeedFilter] = useState<'all' | 'friends' | 'recaps'>('all');
@@ -359,6 +366,53 @@ export default function InicioScreen() {
       } else {
         Alert.alert('No se pudo compartir', e instanceof Error ? e.message : String(e));
       }
+    }
+  };
+
+  const handlePickPostPhoto = async (fromCamera: boolean) => {
+    try {
+      if (fromCamera) {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (perm.status !== 'granted') {
+          Alert.alert('Permiso de cámara', 'Habilitá la cámara para sacar una foto.');
+          return;
+        }
+      }
+      const res = fromCamera
+        ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.85 })
+        : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.85 });
+
+      if (!res.canceled && res.assets[0]?.uri) {
+        setDraftPostPhotoUri(res.assets[0].uri);
+      }
+    } catch (e) {
+      Alert.alert('No se pudo cargar la foto', e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleSubmitNewPost = async () => {
+    if (submittingPost) return;
+    if (!draftPostCaption.trim() && !draftPostPhotoUri) {
+      Alert.alert('Publicación vacía', 'Escribí un texto o agregá una foto antes de publicar.');
+      return;
+    }
+    setSubmittingPost(true);
+    try {
+      await createSocialPostCloud({
+        localMediaUri: draftPostPhotoUri,
+        mediaType: 'photo',
+        caption: draftPostCaption.trim(),
+        parkName: draftPostPark.trim() || 'Buenos Aires',
+      });
+      setDraftPostCaption('');
+      setDraftPostPark('');
+      setDraftPostPhotoUri(null);
+      setComposerOpen(false);
+      await loadData();
+    } catch (e) {
+      Alert.alert('No se pudo publicar', e instanceof Error ? e.message : String(e));
+    } finally {
+      setSubmittingPost(false);
     }
   };
 
@@ -613,6 +667,47 @@ export default function InicioScreen() {
           })}
         </ScrollView>
 
+        {/* Barra rápida para crear una nueva publicación en el Feed */}
+        <View
+          style={[
+            styles.composerBar,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}
+        >
+          <Image
+            source={getCommunityDogImage(myUserId || 'chester', myPhotoUrl)}
+            style={styles.composerAvatar}
+          />
+          <Pressable
+            onPress={() => setComposerOpen(true)}
+            style={[
+              styles.composerInputTrigger,
+              { backgroundColor: colors.surfaceLow, borderColor: colors.border },
+            ]}
+          >
+            <Text numberOfLines={1} style={[styles.composerPlaceholder, { color: colors.textMuted }]}>
+              ¿Qué estás haciendo hoy con {dogName}?
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityLabel="Publicar con foto"
+            onPress={() => {
+              setComposerOpen(true);
+              handlePickPostPhoto(false).catch(() => undefined);
+            }}
+            style={[styles.composerPhotoBtn, { backgroundColor: colors.surfaceHigh }]}
+          >
+            <MaterialCommunityIcons name="image-plus" size={19} color={colors.accentLight} />
+          </Pressable>
+          <Pressable
+            accessibilityLabel="Crear publicación"
+            onPress={() => setComposerOpen(true)}
+            style={[styles.composerPublishBtn, { backgroundColor: colors.primary }]}
+          >
+            <MaterialCommunityIcons name="plus" size={18} color="#FFFFFF" />
+          </Pressable>
+        </View>
+
         {/* Solicitudes de amistad pendientes */}
         {incomingRequests.map((req) => (
           <View
@@ -742,13 +837,34 @@ export default function InicioScreen() {
               Agregá amigos con el botón de la lupa o publicá uno de tus Video Recaps 3D para
               compartirlo con tu manada.
             </Text>
-            <Pressable
-              onPress={() => setFriendsModalOpen(true)}
-              style={[styles.emptyFeedBtn, { backgroundColor: colors.primary }]}
-            >
-              <MaterialCommunityIcons name="account-search-outline" size={16} color="#FFFFFF" />
-              <Text style={styles.acceptBtnText}>Buscar amigos</Text>
-            </Pressable>
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 6 }}>
+              <Pressable
+                onPress={() => setComposerOpen(true)}
+                style={[styles.emptyFeedBtn, { backgroundColor: colors.primary, marginTop: 0 }]}
+              >
+                <MaterialCommunityIcons name="pencil-plus-outline" size={16} color="#FFFFFF" />
+                <Text style={styles.acceptBtnText}>Crear publicación</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setFriendsModalOpen(true)}
+                style={[
+                  styles.emptyFeedBtn,
+                  {
+                    backgroundColor: colors.surfaceHigh,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    marginTop: 0,
+                  },
+                ]}
+              >
+                <MaterialCommunityIcons
+                  name="account-search-outline"
+                  size={16}
+                  color={colors.text}
+                />
+                <Text style={[styles.acceptBtnText, { color: colors.text }]}>Buscar amigos</Text>
+              </Pressable>
+            </View>
           </View>
         )}
 
@@ -1091,6 +1207,188 @@ export default function InicioScreen() {
             );
           })}
       </ScrollView>
+
+      {/* Modal: Crear Nueva Publicación en el Feed (`social_posts` + `walk-media`) */}
+      <Modal
+        visible={composerOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => !submittingPost && setComposerOpen(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View
+            style={[
+              styles.commentsSheet,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+                maxHeight: '90%',
+              },
+            ]}
+          >
+            <View style={styles.sheetHeader}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <MaterialCommunityIcons name="paw" size={20} color={colors.primary} />
+                <Text style={[styles.sheetTitle, { color: colors.text }]}>
+                  Nueva publicación
+                </Text>
+              </View>
+              <Pressable
+                disabled={submittingPost}
+                onPress={() => setComposerOpen(false)}
+              >
+                <MaterialCommunityIcons name="close" size={22} color={colors.textMuted} />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ gap: 12 }}
+            >
+              <TextInput
+                value={draftPostCaption}
+                onChangeText={setDraftPostCaption}
+                multiline
+                placeholder={`Contale a la manada cómo estuvo el día con ${dogName}...`}
+                placeholderTextColor={colors.textMuted}
+                style={[
+                  styles.composerTextArea,
+                  {
+                    backgroundColor: colors.surfaceLow,
+                    color: colors.text,
+                    borderColor: colors.border,
+                  },
+                ]}
+              />
+
+              {/* Lugar / Parque opcional */}
+              <View>
+                <Text style={[styles.subHeaderLabel, { color: colors.textMuted }]}>
+                  PLAZA O BARRIO (OPCIONAL)
+                </Text>
+                <View
+                  style={[
+                    styles.searchUsersBar,
+                    { backgroundColor: colors.surfaceLow, borderColor: colors.border },
+                  ]}
+                >
+                  <MaterialCommunityIcons name="map-marker-outline" size={18} color={colors.primary} />
+                  <TextInput
+                    value={draftPostPark}
+                    onChangeText={setDraftPostPark}
+                    placeholder="Ej. Plaza Almagro, Parque Centenario..."
+                    placeholderTextColor={colors.textMuted}
+                    style={[styles.searchUsersInput, { color: colors.text }]}
+                  />
+                </View>
+
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 8, marginTop: 8 }}
+                >
+                  {['Plaza Almagro', 'Parque Centenario', 'Plaza Boedo', 'Mi barrio'].map((place) => {
+                    const active = draftPostPark === place;
+                    return (
+                      <Pressable
+                        key={place}
+                        onPress={() => setDraftPostPark(place)}
+                        style={[
+                          styles.placeSuggestionChip,
+                          {
+                            backgroundColor: active ? colors.primaryContainer : colors.surfaceHigh,
+                            borderColor: active ? colors.primary : colors.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.placeSuggestionText,
+                            { color: active ? colors.accentLight : colors.textMuted },
+                          ]}
+                        >
+                          {place}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+
+              {/* Foto opcional (Galería o Cámara) */}
+              <View>
+                <Text style={[styles.subHeaderLabel, { color: colors.textMuted }]}>
+                  FOTO (OPCIONAL)
+                </Text>
+                {draftPostPhotoUri ? (
+                  <View style={styles.composerPreviewWrap}>
+                    <Image source={{ uri: draftPostPhotoUri }} style={styles.composerPreviewImg} />
+                    <Pressable
+                      accessibilityLabel="Quitar foto"
+                      onPress={() => setDraftPostPhotoUri(null)}
+                      style={styles.composerRemovePhotoBtn}
+                    >
+                      <MaterialCommunityIcons name="close" size={18} color="#FFFFFF" />
+                    </Pressable>
+                  </View>
+                ) : (
+                  <View style={{ flexDirection: 'row', gap: 10 }}>
+                    <Pressable
+                      onPress={() => handlePickPostPhoto(false)}
+                      style={[
+                        styles.composerPickBtn,
+                        { backgroundColor: colors.surfaceLow, borderColor: colors.border },
+                      ]}
+                    >
+                      <MaterialCommunityIcons name="image-outline" size={19} color={colors.primary} />
+                      <Text style={[styles.composerPickText, { color: colors.text }]}>
+                        Elegir de galería
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => handlePickPostPhoto(true)}
+                      style={[
+                        styles.composerPickBtn,
+                        { backgroundColor: colors.surfaceLow, borderColor: colors.border },
+                      ]}
+                    >
+                      <MaterialCommunityIcons name="camera-outline" size={19} color={colors.accentLight} />
+                      <Text style={[styles.composerPickText, { color: colors.text }]}>
+                        Sacar foto
+                      </Text>
+                    </Pressable>
+                  </View>
+                )}
+              </View>
+
+              <Pressable
+                disabled={submittingPost}
+                onPress={handleSubmitNewPost}
+                style={[
+                  styles.composerSubmitBtn,
+                  {
+                    backgroundColor: colors.primary,
+                    opacity: submittingPost ? 0.7 : 1,
+                  },
+                ]}
+              >
+                {submittingPost ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <>
+                    <MaterialCommunityIcons name="send" size={18} color="#FFFFFF" />
+                    <Text style={styles.composerSubmitText}>Publicar en el Feed</Text>
+                  </>
+                )}
+              </Pressable>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
 
       {/* Modal: Tu Manada / Buscador de Amigos en Supabase */}
       <Modal
@@ -1883,4 +2181,91 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  composerBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 10,
+    borderRadius: 20,
+    borderWidth: 1,
+    marginBottom: 16,
+  },
+  composerAvatar: { width: 38, height: 38, borderRadius: 19 },
+  composerInputTrigger: {
+    flex: 1,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1,
+    paddingHorizontal: 13,
+    justifyContent: 'center',
+  },
+  composerPlaceholder: { fontSize: 13, fontWeight: '600' },
+  composerPhotoBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  composerPublishBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  composerTextArea: {
+    minHeight: 104,
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 14,
+    fontSize: 14.5,
+    textAlignVertical: 'top',
+  },
+  placeSuggestionChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  placeSuggestionText: { fontSize: 12, fontWeight: '700' },
+  composerPickBtn: {
+    flex: 1,
+    height: 46,
+    borderRadius: 14,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+  },
+  composerPickText: { fontSize: 13, fontWeight: '700' },
+  composerPreviewWrap: {
+    height: 190,
+    borderRadius: 16,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  composerPreviewImg: { width: '100%', height: '100%' },
+  composerRemovePhotoBtn: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: 'rgba(0,0,0,0.68)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  composerSubmitBtn: {
+    height: 50,
+    borderRadius: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 4,
+  },
+  composerSubmitText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
 });
