@@ -523,7 +523,7 @@ export default function LiveWalkScreen() {
 
             <View style={{ alignItems: 'flex-end' }}>
               <Text style={[styles.hudMicroLabel, { color: colors.textMuted }]}>
-                duration_seconds ({duration_seconds}s)
+                DURACIÓN
               </Text>
               <Text style={[styles.hudTimerText, { color: colors.text }]}>
                 {formatDuration(duration_seconds)}
@@ -547,7 +547,7 @@ export default function LiveWalkScreen() {
                   {bundle?.profile.name || 'Tutor'} & {dogName}
                 </Text>
                 <Text style={[styles.hudDogMood, { color: colors.textMuted }]}>
-                  Avatar 3D animado persona_final.glb + Chester a la par (~1.1 m)
+                  Paseo 3D en vivo con {dogName} · GPS activo
                 </Text>
               </View>
             </View>

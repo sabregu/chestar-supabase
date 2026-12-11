@@ -2,7 +2,10 @@ import { router, Stack, useSegments } from 'expo-router';
 import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect } from 'react';
-import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, LogBox, StyleSheet, Text, View } from 'react-native';
+
+// Expo Dev Client intenta activar keep-awake antes de que la Activity Android termine de resumir.
+LogBox.ignoreLogs(['Unable to activate keep awake']);
 import { PaperProvider } from 'react-native-paper';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
